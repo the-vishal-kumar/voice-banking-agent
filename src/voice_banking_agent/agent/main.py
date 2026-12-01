@@ -214,8 +214,8 @@ def llm_params(model: str) -> dict:
 async def _on_llm_response(response: httpx.Response) -> None:
     """Every LLM HTTP response: count it by status, and keep the provider's rate-limit headroom."""
     provider = metrics.provider_of(response.request.url.host)
-    if provider not in ("groq", "openai"):
-        return
+    if provider not in ("groq", "openai") or not response.request.url.path.endswith("/chat/completions"):
+        return  # the plugin's connection warm-up (GET /models) is not an LLM request
     outcome = metrics.outcome_of_status(response.status_code)
     metrics.provider_requests.labels(provider, "llm", outcome).inc()
     if outcome != "ok":

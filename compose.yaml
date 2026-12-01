@@ -135,6 +135,7 @@ services:
     # server .env. An empty LIVEKIT_METRICS_ADDR turns the LiveKit scrape off (rollback, see dev notes).
     environment:
       GOMEMLIMIT: 240MiB
+      PHOENIX_ADMIN_SECRET: ${PHOENIX_ADMIN_SECRET:?set PHOENIX_ADMIN_SECRET in .env} # bearer token for Phoenix
       AGENT_METRICS_ADDR: ${AGENT_METRICS_ADDR:-livekit:9464}
       LIVEKIT_METRICS_ADDR: ${LIVEKIT_METRICS_ADDR-livekit:6789}
       PROBE_COREBANK_URL: ${PROBE_COREBANK_URL:-http://corebank:8100/healthz}
@@ -219,6 +220,9 @@ services:
     environment:
       PHOENIX_WORKING_DIR: /phoenix
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: 14
+      # sign-in stays on (Phoenix's default off loopback); Alloy authenticates with the admin secret
+      PHOENIX_SECRET: ${PHOENIX_SECRET:?set PHOENIX_SECRET in .env}
+      PHOENIX_ADMIN_SECRET: ${PHOENIX_ADMIN_SECRET:?set PHOENIX_ADMIN_SECRET in .env}
     volumes: [phoenixdata:/phoenix]
     ports: ["127.0.0.1:6006:6006"]
     restart: unless-stopped

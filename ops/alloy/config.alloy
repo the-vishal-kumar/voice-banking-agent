@@ -76,9 +76,15 @@ otelcol.processor.transform "phoenix_project" {
   }
 }
 
+// Phoenix requires sign-in; the admin secret is its documented bearer token for collectors.
+otelcol.auth.bearer "phoenix" {
+  token = sys.env("PHOENIX_ADMIN_SECRET")
+}
+
 otelcol.exporter.otlphttp "phoenix" {
   client {
     endpoint = "http://phoenix:6006"
+    auth     = otelcol.auth.bearer.phoenix.handler
     tls { insecure = true }
   }
 }

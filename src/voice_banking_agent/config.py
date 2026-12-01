@@ -10,6 +10,8 @@ EXAMPLE_SECRETS = {
     "ADMIN_TOKEN": "local-admin-token",
     "POSTGRES_PASSWORD": "voice-banking-agent-local",
     "GRAFANA_ADMIN_PASSWORD": "voice-banking-agent-local",
+    "PHOENIX_SECRET": "local-phoenix-secret-change-in-production-1",
+    "PHOENIX_ADMIN_SECRET": "local-phoenix-admin-secret-change-in-production-2",
 }
 
 

@@ -13,7 +13,7 @@ env: ## create .env from .env.example if missing
 
 check-secrets: env ## production only: refuse the example secrets from .env.example
 	@grep -qix 'ENV=production' .env || exit 0; \
-	for k in LIVEKIT_API_KEY LIVEKIT_API_SECRET CORE_BANK_TOKEN ADMIN_TOKEN POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD; do \
+	for k in LIVEKIT_API_KEY LIVEKIT_API_SECRET CORE_BANK_TOKEN ADMIN_TOKEN POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD PHOENIX_SECRET PHOENIX_ADMIN_SECRET; do \
 		have=$$(grep "^$$k=" .env | tail -n1 | cut -d= -f2-); want=$$(grep "^$$k=" .env.example | cut -d= -f2-); \
 		[ "$$have" != "$$want" ] || { echo "$$k in .env still has its .env.example value (use openssl rand -hex 24)"; exit 1; }; \
 	done
