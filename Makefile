@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
 
-.PHONY: help env up down seed ps logs test lint fmt fault-slow fault-clear prune
+.PHONY: help env up down seed ps logs test lint fmt fault-slow fault-clear prune prod-nginx prod-cert
 
 help: ## list commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -54,3 +54,21 @@ fault-clear: ## clear every injected fault
 prune: ## remove this project's unused images and the build cache (never volumes)
 	docker image prune -af --filter label=project=voice-banking-agent
 	docker builder prune -af
+
+# --- production (on the server, from /root/voice-banking-agent; .env sets COMPOSE_PROJECT_NAME) ---------
+DOMAIN := phone-banking-agent.gyaan.fun
+HOSTS  := $(DOMAIN) lk.$(DOMAIN) turn.$(DOMAIN) grafana.$(DOMAIN) traces.$(DOMAIN) status.$(DOMAIN)
+
+prod-nginx: ## server: install the nginx site, holding page and traces login, then reload
+	install -d /var/www/voice-banking-agent
+	install -m 644 ops/nginx/index.html /var/www/voice-banking-agent/index.html
+	install -m 644 ops/nginx/voice-banking-agent.conf /etc/nginx/sites-available/voice-banking-agent.conf
+	ln -sf /etc/nginx/sites-available/voice-banking-agent.conf /etc/nginx/sites-enabled/voice-banking-agent.conf
+	@test -f /etc/nginx/voice-banking-agent.htpasswd || { \
+		pw=$$(openssl rand -hex 12); printf 'admin:%s\n' "$$(openssl passwd -apr1 $$pw)" > /etc/nginx/voice-banking-agent.htpasswd; \
+		echo "TRACES_PASSWORD=$$pw" >> .env; echo "traces login: admin / TRACES_PASSWORD in .env"; }
+	nginx -t && systemctl reload nginx
+
+prod-cert: ## server: one Let's Encrypt certificate for every host, with the HTTPS redirect
+	certbot --nginx --non-interactive --agree-tos --register-unsafely-without-email --redirect \
+		--cert-name voice-banking-agent $(addprefix -d ,$(HOSTS))
