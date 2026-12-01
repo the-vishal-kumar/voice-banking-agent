@@ -14,6 +14,7 @@ import sys
 import time
 
 from opentelemetry import metrics, trace
+from opentelemetry.context import Context
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.metrics import MeterProvider
@@ -26,23 +27,43 @@ call_id: contextvars.ContextVar[str] = contextvars.ContextVar("call_id", default
 # For processes that serve exactly one call (each voice agent job): lines from threads and tasks that didn't
 # inherit the context var (the media library's own logs) still carry the call id.
 process_call_id = ""
+# The call's root span (voice.call). Log lines carry its trace id even inside the framework's own spans, which
+# belong to a provider with no exporter; our spans are parented to it explicitly (call_context()).
+process_call_span: trace.Span | None = None
 
 
-def start_call(cid: str):
-    """Mark this task and process as serving call `cid`. Returns the async function that ends it.
+def start_call(cid: str, span: trace.Span | None = None):
+    """Mark this task and process as serving call `cid`, with root span `span`. Returns the async end function.
 
     The end only clears the process-wide id if it still names this call, so a late clear never wipes a newer one.
     """
-    global process_call_id
+    global process_call_id, process_call_span
     call_id.set(cid)
     process_call_id = cid  # one job per process
+    process_call_span = span
 
     async def end() -> None:
-        global process_call_id
+        global process_call_id, process_call_span
         if process_call_id == cid:
             process_call_id = ""
+            process_call_span = None
 
     return end
+
+
+def call_context() -> Context:
+    """Parent for our spans: the call root if there is one, else a fresh trace (never the ambient span)."""
+    return trace.set_span_in_context(process_call_span) if process_call_span else Context()
+
+
+def _log_span_ids() -> tuple[str, str]:
+    span = trace.get_current_span().get_span_context()
+    root = process_call_span.get_span_context() if process_call_span else None
+    if root is not None and root.is_valid:
+        span = span if span.is_valid and span.trace_id == root.trace_id else root
+    if not span.is_valid:
+        return "", ""
+    return format(span.trace_id, "032x"), format(span.span_id, "016x")
 
 
 # Account numbers and phone numbers are long digit runs; card numbers never exist in full here.
@@ -59,15 +80,15 @@ def mask(text: str) -> str:
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        span = trace.get_current_span().get_span_context()
+        trace_id, span_id = _log_span_ids()
         line = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)) + f".{int(record.msecs):03d}Z",
             "level": record.levelname.lower(),
             "logger": record.name,
             "msg": mask(record.getMessage()),
             "call_id": call_id.get() or process_call_id,
-            "trace_id": format(span.trace_id, "032x") if span.is_valid else "",
-            "span_id": format(span.span_id, "016x") if span.is_valid else "",
+            "trace_id": trace_id,
+            "span_id": span_id,
         }
         for key, value in getattr(record, "fields", {}).items():
             line[key] = mask(value) if isinstance(value, str) else value
@@ -76,8 +97,8 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(line, ensure_ascii=False)
 
 
-def setup(service: str) -> None:
-    """Call once at process start."""
+def setup(service: str, otlp_metrics: bool = True) -> None:
+    """Call once at process start. The agent passes otlp_metrics=False: its metrics are Prometheus files."""
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
@@ -95,6 +116,8 @@ def setup(service: str) -> None:
     tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
     trace.set_tracer_provider(tracer_provider)
+    if not otlp_metrics:
+        return
     reader = PeriodicExportingMetricReader(OTLPMetricExporter(), export_interval_millis=10_000)
     metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
 
@@ -102,3 +125,10 @@ def setup(service: str) -> None:
 def log(logger: logging.Logger, level: int, msg: str, **fields) -> None:
     """Structured log line: log(logger, logging.INFO, "card blocked", card_id=12)."""
     logger.log(level, msg, extra={"fields": fields})
+
+
+def flush_traces() -> None:
+    """Send buffered spans now: a job process can exit right after its call."""
+    provider = trace.get_tracer_provider()
+    if hasattr(provider, "force_flush"):
+        provider.force_flush(timeout_millis=3000)

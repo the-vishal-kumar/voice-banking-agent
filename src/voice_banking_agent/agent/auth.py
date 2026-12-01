@@ -7,16 +7,12 @@ import re
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
-from opentelemetry import metrics
-
 from voice_banking_agent import telemetry
+from voice_banking_agent.agent import metrics
 from voice_banking_agent.agent.bank import BankError
 from voice_banking_agent.agent.speech import LINES, attempts_phrase, balance_line, digits_in_words
 
 log = logging.getLogger("voice_banking_agent.agent.auth")
-_meter = metrics.get_meter("voice_banking_agent.agent")
-_auth_attempts = _meter.create_counter("voice_auth_attempts_total", unit="1", description="Verify outcomes")
-_avoided = _meter.create_counter("llm_calls_avoided_total", unit="1", description="Template line instead of LLM")
 
 
 class State(StrEnum):
@@ -54,7 +50,7 @@ _DOB = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _say(key: str, **fields) -> str:
-    _avoided.add(1, {"reason": _REASON[key]})
+    metrics.avoided.labels(_REASON[key]).inc()
     return LINES[key].format(**fields)
 
 
@@ -80,6 +76,8 @@ class Call:
         self.customer_id: int | None = None
         self.first_name: str | None = None
         self.session: str | None = None
+        self.balance_served = False  # for the call's outcome (see outcome())
+        self.bank_error = False
 
     @property
     def ended(self) -> bool:
@@ -96,7 +94,22 @@ class Call:
             if inspect.isawaitable(result):
                 await result
 
+    def outcome(self) -> str:
+        """How the call ended, for metrics and the call ended log line. The first match wins."""
+        if self.state is State.HANDED_OFF:
+            return "handed_off"
+        if self.balance_served:
+            return "resolved"
+        if self.bank_error:
+            return "bank_down"
+        if self.state is State.LOCKED:
+            return "locked"
+        if self.state is State.UNKNOWN:
+            return "unknown_caller"
+        return "abandoned"
+
     def _down(self, err: BankError) -> str:
+        self.bank_error = True
         telemetry.log(log, logging.WARNING, "core bank error", op=err.op, status=err.status)
         return _say("bank_down")
 
@@ -125,7 +138,7 @@ class Call:
             )
         dob = _parse_dob(date_of_birth)
         if dob is None:
-            _auth_attempts.add(1, {"result": "invalid"})
+            metrics.auth_attempts.labels("invalid").inc()
             telemetry.log(log, logging.INFO, "verify", outcome="invalid", customer_id=self.customer_id)
             return _say("dob_unclear")
         try:
@@ -141,7 +154,7 @@ class Call:
             await self._set(State.LOCKED)
         else:
             outcome, line = "mismatch", "mismatch"
-        _auth_attempts.add(1, {"result": outcome})
+        metrics.auth_attempts.labels(outcome).inc()
         left = r["attempts_left"]
         telemetry.log(log, logging.INFO, "verify", outcome=outcome, attempts_left=left, customer_id=self.customer_id)
         return _say(line, first_name=self.first_name, attempts=attempts_phrase(left))
@@ -158,7 +171,8 @@ class Call:
             await self._set(State.UNVERIFIED)
             return _say("reverify")
         line = balance_line(accounts)
-        _avoided.add(1, {"reason": "balance"})
+        metrics.avoided.labels("balance").inc()
+        self.balance_served = True
         return line
 
     async def request_human(self) -> str:

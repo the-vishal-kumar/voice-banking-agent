@@ -20,6 +20,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
 from psycopg.rows import dict_row
@@ -121,7 +122,9 @@ def verified_customer(customer_id: int, x_customer_session: Annotated[str, Heade
 
 @app.middleware("http")
 async def call_context(request: Request, call_next):
-    telemetry.call_id.set(request.headers.get("x-call-id", ""))
+    cid = request.headers.get("x-call-id", "")
+    telemetry.call_id.set(cid)
+    trace.get_current_span().set_attribute("call_id", cid)  # find a call's server spans in Tempo
     start = time.perf_counter()
     status = None
     if not request.url.path.startswith(("/admin", "/healthz")):

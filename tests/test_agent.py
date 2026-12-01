@@ -8,7 +8,13 @@ from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
 from livekit import api
+from opentelemetry import trace
+from opentelemetry.context import Context
 
+from voice_banking_agent import telemetry
+from voice_banking_agent.agent import bank as bank_mod
+from voice_banking_agent.agent import main as agent_main
+from voice_banking_agent.agent import metrics, pricing
 from voice_banking_agent.agent.auth import TOOLS_BY_STATE, Call, State
 from voice_banking_agent.agent.bank import BankError
 from voice_banking_agent.agent.main import drop_text_on_tool_turns, tools_for
@@ -367,3 +373,219 @@ def test_text_next_to_a_tool_call_is_never_spoken():
     assert len(out) == 1 and out[0].delta.tool_calls and not out[0].delta.content
     out = asyncio.run(run([chunk("I can help with "), "your balance."]))
     assert [c if isinstance(c, str) else c.delta.content for c in out] == ["I can help with ", "your balance."]
+
+
+# --- observability: metrics across processes, outcome, cost, privacy, trace propagation -------------------
+
+U1_SCRIPT = """
+import multiprocessing as mp, sys
+
+def child():
+    from voice_banking_agent.agent import metrics
+    metrics.calls.labels("resolved").inc()
+
+if __name__ == "__main__":
+    ctx = mp.get_context("spawn")
+    for _ in range(2):
+        p = ctx.Process(target=child)
+        p.start()
+        p.join()
+        assert p.exitcode == 0
+    from prometheus_client import CollectorRegistry, generate_latest, multiprocess
+    reg = CollectorRegistry()
+    multiprocess.MultiProcessCollector(reg)
+    sys.stdout.write(generate_latest(reg).decode())
+"""
+
+
+def test_u1_counters_add_up_across_finished_processes(tmp_path):
+    env = {**os.environ, "PROMETHEUS_MULTIPROC_DIR": str(tmp_path)}
+    script = tmp_path.parent / f"{tmp_path.name}-u1.py"
+    script.write_text(U1_SCRIPT)
+    cmd = [sys.executable, str(script)]
+    out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True).stdout  # noqa: S603
+    values = dict(re.findall(r'^voice_calls_total\{outcome="(\w+)"\} (\S+)$', out, re.M))
+    assert float(values.pop("resolved")) == 2
+    assert sorted(values) == sorted(o for o in metrics.OUTCOMES if o != "resolved")  # zero-init: all present
+    assert all(float(v) == 0 for v in values.values())
+    assert "pid" not in out
+
+
+@pytest.mark.parametrize(
+    "setup, outcome",
+    [
+        (lambda c: setattr(c, "state", State.HANDED_OFF), "handed_off"),
+        (lambda c: (setattr(c, "state", State.VERIFIED), setattr(c, "balance_served", True)), "resolved"),
+        (lambda c: (setattr(c, "state", State.VERIFIED), setattr(c, "bank_error", True)), "bank_down"),
+        (lambda c: setattr(c, "state", State.LOCKED), "locked"),
+        (lambda c: setattr(c, "state", State.UNKNOWN), "unknown_caller"),
+        (lambda c: setattr(c, "state", State.UNVERIFIED), "abandoned"),
+        (lambda c: setattr(c, "state", State.VERIFIED), "abandoned"),
+        (lambda c: None, "abandoned"),  # hung up before the greeting
+    ],
+)
+def test_u2_outcome(setup, outcome):
+    call = Call(None, "call-x")
+    setup(call)
+    assert call.outcome() == outcome
+
+
+def test_u2_flags_set_by_the_call_steps():
+    call, _ = started(verify=[OK], accounts=[[SALARY]])
+    run(call.verify_dob("1990-04-12"))
+    run(call.balance())
+    assert call.outcome() == "resolved"
+    call, _ = started(verify=[BankError(500, "verify")])
+    run(call.verify_dob("1990-04-12"))
+    assert call.outcome() == "bank_down"
+
+
+def test_u3_cost():
+    usage = [
+        {"kind": "stt", "provider": "deepgram", "model": "nova-3", "seconds": 60},
+        {"kind": "tts", "provider": "deepgram", "model": "aura-2-pandora-en", "characters": 1000},
+        {
+            "kind": "llm",
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "input_uncached": 1_000_000,
+            "input_cached": 1_000_000,
+            "output": 1_000_000,
+        },
+    ]
+    cost = pricing.call_cost(usage)
+    assert cost == pytest.approx({"stt": 0.0048, "tts": 0.030, "llm": 0.33 + 0.165 + 0.71})
+    unknown = [{"kind": "stt", "provider": "deepgram", "model": "nova-9", "seconds": 60}]
+    assert pricing.call_cost(unknown) == {"stt": 0, "tts": 0, "llm": 0}
+
+
+DOB, PHONE = "1990-04-12", "+919876543210"
+ALLOWED = {
+    "llm.request": {
+        "openinference.span.kind",
+        "llm.system",
+        "llm.provider",
+        "llm.model_name",
+        "llm.token_count.prompt",
+        "llm.token_count.completion",
+        "llm.token_count.total",
+        "llm.token_count.prompt_details.cache_read",
+        "llm.invocation_parameters",
+        "llm.prompt_template.version",
+        "vba.tool_names",
+        "vba.tool_call",
+        "vba.ttft_ms",
+        "vba.cancelled",
+        "call_id",
+        "error.type",
+    },
+    "voice.turn": {"call_id", "source", "stt_final_ms", "llm_ttft_ms", "tts_ttfb_ms", "e2e_ms"},
+    "corebank": {"call_id", "server.address", "http.status_code"},
+}
+
+
+@pytest.fixture
+def spans(monkeypatch):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    monkeypatch.setattr(agent_main, "_tracer", tracer)
+    monkeypatch.setattr(bank_mod, "_tracer", tracer)
+    monkeypatch.setattr(telemetry, "process_call_span", None)
+    root = tracer.start_span("voice.call", context=Context())
+    monkeypatch.setattr(telemetry, "process_call_span", root)
+    yield exporter, root
+    root.end()
+
+
+def _bank_with(handler, monkeypatch):
+    import functools
+
+    import httpx
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(bank_mod.httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=transport))
+    return bank_mod.Bank("call-x", base_url="http://bank", token="t")  # noqa: S106
+
+
+def test_u4_spans_carry_no_caller_content(spans, monkeypatch):
+    import httpx
+    from livekit.agents import llm
+
+    exporter, root = spans
+
+    class Adapter:
+        provider, model = "api.groq.com", "openai/gpt-oss-120b"
+
+    def chunk(content=None, call=False, usage=None):
+        calls = [llm.FunctionToolCall(name="verify_date_of_birth", arguments=f'{{"d":"{DOB}"}}', call_id="c")]
+        return llm.ChatChunk(
+            id="x",
+            delta=llm.ChoiceDelta(role="assistant", content=content, tool_calls=calls if call else []),
+            usage=usage,
+        )
+
+    async def stream():
+        yield chunk(f"Your date of birth is {DOB}, phone {PHONE}. ")
+        yield chunk(call=True)
+        yield chunk(usage=llm.CompletionUsage(completion_tokens=5, prompt_tokens=100, total_tokens=105))
+
+    async def go():
+        [c async for c in drop_text_on_tool_turns(stream(), Adapter())]
+        b = _bank_with(lambda r: httpx.Response(200, json={"ok": PHONE}), monkeypatch)
+        await b.lookup(PHONE)
+        await b.verify(7, DOB)
+        await b.aclose()
+
+    run(go())
+    agent_main.record_turn("llm", {"stt_final": 0.2, "e2e": 0.9, "end_of_turn": 0.1}, {"turns": 0, "llm_turns": 0})
+    got = exporter.get_finished_spans()
+    assert {s.name for s in got} == {"llm.request", "corebank.lookup", "corebank.verify", "voice.turn"}
+    for s in got:
+        allowed = ALLOWED["corebank" if s.name.startswith("corebank.") else s.name]
+        assert set(s.attributes) <= allowed, s.name
+        assert not any(DOB in str(v) or PHONE in str(v) for v in s.attributes.values()), s.name
+        assert s.parent is not None and s.parent.span_id == root.get_span_context().span_id, s.name
+        assert s.context.trace_id == root.get_span_context().trace_id
+    llm_span = next(s for s in got if s.name == "llm.request")
+    assert llm_span.attributes["vba.tool_names"] == "verify_date_of_birth"
+    assert llm_span.attributes["llm.provider"] == "groq"
+    assert llm_span.attributes["llm.token_count.prompt"] == 100
+    turn = next(s for s in got if s.name == "voice.turn")
+    assert turn.end_time - turn.start_time == pytest.approx(0.9e9, rel=0.01)  # back-dated to its real width
+
+
+def test_u6_corebank_client_span_sends_traceparent(spans, monkeypatch):
+    import httpx
+
+    exporter, root = spans
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("traceparent"))
+        return httpx.Response(200, json={})
+
+    async def go():
+        b = _bank_with(handler, monkeypatch)
+        await b.accounts(7, "sess")
+        await b.aclose()
+
+    run(go())
+    (client,) = exporter.get_finished_spans()
+    assert client.kind == trace.SpanKind.CLIENT
+    ctx = client.context
+    assert [h.split("-")[1:3] for h in seen] == [[f"{ctx.trace_id:032x}", f"{ctx.span_id:016x}"]]  # this span
+
+
+def test_root_span_has_no_parent_even_inside_another_span():
+    from opentelemetry.sdk.trace import TracerProvider
+
+    tracer = TracerProvider().get_tracer("t")
+    with tracer.start_as_current_span("framework"):
+        root = tracer.start_span("voice.call", context=trace.set_span_in_context(trace.INVALID_SPAN))
+    assert root.parent is None

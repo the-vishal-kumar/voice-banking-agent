@@ -6,18 +6,13 @@ import time
 from decimal import Decimal
 
 import httpx
-from opentelemetry import metrics, trace
+from opentelemetry import propagate, trace
 
 from voice_banking_agent import telemetry
+from voice_banking_agent.agent import metrics
 
 log = logging.getLogger("voice_banking_agent.agent.bank")
 _tracer = trace.get_tracer("voice_banking_agent.agent")
-_tool_seconds = metrics.get_meter("voice_banking_agent.agent").create_histogram(
-    "voice_tool_seconds",
-    unit="s",
-    description="Core-bank time per tool",
-    explicit_bucket_boundaries_advisory=[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 3],
-)
 
 
 class BankError(Exception):
@@ -43,15 +38,25 @@ class Bank:
         start = time.perf_counter()
         status = None
         resp = None
-        with _tracer.start_as_current_span(f"corebank.{op}", attributes={"call_id": self.call_id}) as span:
+        with _tracer.start_as_current_span(
+            f"corebank.{op}",
+            context=telemetry.call_context(),
+            kind=trace.SpanKind.CLIENT,
+            attributes={"call_id": self.call_id, "server.address": "corebank"},
+        ) as span:
+            # traceparent from this span, so the core bank's server span joins the call's trace
+            headers = dict(kw.pop("headers", None) or {})
+            propagate.inject(headers, context=trace.set_span_in_context(span))
             try:
-                resp = await self._client.request(method, path, **kw)
+                resp = await self._client.request(method, path, headers=headers, **kw)
                 status = resp.status_code
                 span.set_attribute("http.status_code", status)
             except httpx.HTTPError:
                 pass
             seconds = time.perf_counter() - start
-            _tool_seconds.record(seconds, {"tool": op})
+            metrics.tool_seconds.labels(metrics.capped(op, ("lookup", "verify", "accounts", "handoff"))).observe(
+                seconds
+            )
             telemetry.log(
                 log,
                 logging.INFO if status is not None and status < 400 else logging.WARNING,

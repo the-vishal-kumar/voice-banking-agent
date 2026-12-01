@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from livekit import api
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from pydantic import BaseModel
 
 from voice_banking_agent import telemetry
@@ -90,3 +91,7 @@ def token(req: TokenRequest):
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
+
+
+# Last, as in the core bank: request duration metrics and spans for the call page's API
+FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz")
