@@ -48,6 +48,8 @@ def test_favicon_is_empty_204():
 @pytest.mark.parametrize("env", ["Production", " PRODUCTION ", "production"])
 def test_production_check_ignores_case_and_spaces(monkeypatch, env):
     monkeypatch.setenv("ENV", env)
+    for name in EXAMPLE_SECRETS:
+        monkeypatch.setenv(name, "fresh-" + name.lower() + "-0123456789abcdef0123456789")
     monkeypatch.setenv("CORE_BANK_TOKEN", EXAMPLE_SECRETS["CORE_BANK_TOKEN"])
     with pytest.raises(RuntimeError, match="CORE_BANK_TOKEN"):
         refuse_example_secrets()
