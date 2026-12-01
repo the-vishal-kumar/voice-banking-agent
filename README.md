@@ -31,7 +31,7 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech      
 | `src/voice_banking_agent/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |
-| `docs/JOURNEY.md` | How it was built, step by step: what we did, decided and fixed, in order |
+| `docs/JOURNEY.md` | How it was built, step by step: what we did, decided and fixed, in order, plus a table of every path we tried and dropped and what replaced it |
 
 ## Run it
 
