@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg17
+        env:
+          POSTGRES_USER: vaani
+          POSTGRES_PASSWORD: vaani
+          POSTGRES_DB: vaani_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U vaani" --health-interval 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://vaani:vaani@localhost:5432/vaani_test
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv sync --frozen
+      - run: uv run ruff check . && uv run ruff format --check .
+      - run: uv run pytest -q
+      - run: cp .env.example .env && docker compose config -q
+      - run: docker build -q --target base .

@@ -1,0 +1,84 @@
+# Vaani: a voice AI support agent for a bank
+
+Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's calling, tells them their balance and recent spends, blocks a lost card, raises a dispute, reads out bill and EMI due dates, answers policy questions, and hands over to a human with a summary when it should. English, Hindi and Hinglish.
+
+> Gyaan Bank and all its data are made up. No real bank, customer or card is involved.
+
+**Status (1 Dec 2026):** the foundation is in: the seeded bank, the core-banking API and the full observability stack. The voice agent comes next. Progress is in [the build log](#build-log).
+
+## What's here
+
+```
+caller (browser, WebRTC)
+   │
+   ▼
+LiveKit ──► agent: speech to text → LLM + tools → text to speech        (next)
+                        │
+                        ▼  HTTPS + service token, customer-scoped
+               core-banking API (FastAPI) ──► Postgres (seeded bank)
+                        │
+      OTLP traces + metrics, JSON logs
+                        ▼
+   Alloy ──► Prometheus · Loki · Tempo ──► Grafana       Phoenix (LLM traces)   Uptime Kuma
+```
+
+| Part | What it does |
+|---|---|
+| `src/vaani/seed` | Builds the bank from a seed: 200 customers, ~43,000 transactions over 6 months, debit and credit cards, loans, tickets, and policy documents (fees, lost card, disputes, KYC, hours) |
+| `src/vaani/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
+| `src/vaani/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
+| `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
+| `docs/decisions/` | Why each big choice was made, and when to revisit it |
+
+## Run it
+
+Needs Docker and [uv](https://docs.astral.sh/uv/).
+
+```bash
+make up
+```
+
+That builds the image, starts everything, and seeds the bank on first run. Then:
+
+| | |
+|---|---|
+| Core-banking API docs | http://localhost:8100/docs |
+| Grafana (dashboard "Vaani: overview") | http://localhost:3300 (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`) |
+| Phoenix | http://localhost:6006 |
+| Uptime Kuma | http://localhost:3311 |
+
+Other commands: `make help`. Tests: `make test` (lint, then unit tests and API tests against a throwaway database).
+
+## Demo callers
+
+Log in as any of these with their phone number and date of birth. Each one has a story.
+
+| Caller | Phone | Date of birth | Language | Scenario |
+|---|---|---|---|---|
+| Aarav Sharma | +91 50000 00001 | 12 Apr 1990 | English | Everyday: balance, recent spends |
+| Priya Nair | +91 50000 00002 | 3 Sep 1994 | English | Lost her debit card: block it |
+| Rohan Gupta | +91 50000 00003 | 27 Jan 1988 | Hinglish | Charged twice by Swiggy: dispute |
+| Meera Iyer | +91 50000 00004 | 15 Nov 1979 | Hindi | Home loan EMI due in 3 days |
+| Kabir Singh | +91 50000 00005 | 30 Jun 1992 | English | Credit card bill due in 2 days |
+| Ananya Reddy | +91 50000 00006 | 8 Feb 1996 | English | Locked after 3 failed checks: needs a human |
+| Vikram Joshi | +91 50000 00007 | 19 Dec 1985 | Hinglish | KYC expired |
+| Fatima Khan | +91 50000 00008 | 22 Jul 1991 | Hindi | Joint account with her husband |
+| Arjun Mehta | +91 50000 00009 | 5 Mar 1983 | English | Foreign card spends at 3 am he doesn't recognise |
+| Sneha Das | +91 50000 00010 | 11 Oct 1998 | English | Card already blocked last week |
+
++91 5… isn't a mobile range in India, so none of these can belong to a real person.
+
+## Break it on purpose
+
+The core-banking API can be made slow or flaky at runtime, to test failover and to practise debugging from the dashboards:
+
+```bash
+make fault-slow t=transactions ms=1500   # transactions take 1.5 s
+make fault-clear
+```
+
+Any fault: `PUT /admin/faults` with `{"target": "cards", "error_rate": 0.3}` (or `latency_ms`, `timeout`). The "Faults injected" panel turns red while one is active.
+
+## Build log
+
+- **Day 1:** seeded bank, core-banking API, observability stack, dashboard, tests, CI.

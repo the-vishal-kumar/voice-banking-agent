@@ -1,0 +1,151 @@
+# Local stack: `make up`. Production runs the same file as project `vaani` (make prod-up).
+name: vaani-dev
+
+x-app: &app
+  build: .
+  image: vaani-app:${GIT_SHA:-dev}
+  env_file: .env
+  environment: &app-env
+    DATABASE_URL: postgresql://vaani:${POSTGRES_PASSWORD}@db:5432/vaani
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+    OTEL_SEMCONV_STABILITY_OPT_IN: http
+    ENV: ${ENV:-dev}
+  restart: unless-stopped
+  depends_on:
+    db: { condition: service_healthy }
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17
+    environment:
+      POSTGRES_USER: vaani
+      POSTGRES_DB: vaani
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -U vaani -d vaani
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  # One-shot: rebuild Gyaan Bank's data. `make seed`
+  seed:
+    <<: *app
+    command: python -m vaani.seed.generate
+    restart: "no"
+    profiles: [tools]
+
+  # `make test`: the same image plus pytest, against a throwaway database
+  test:
+    <<: *app
+    build: { context: ., target: test }
+    image: vaani-app-test:${GIT_SHA:-dev}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql://vaani:${POSTGRES_PASSWORD}@db:5432/vaani_test
+      OTEL_EXPORTER_OTLP_ENDPOINT: ""
+    command: pytest -q -p no:cacheprovider tests
+    restart: "no"
+    profiles: [tools]
+
+  corebank:
+    <<: *app
+    command: uvicorn vaani.corebank.app:app --host 0.0.0.0 --port 8100 --no-access-log
+    ports: ["127.0.0.1:8100:8100"]
+    healthcheck:
+      test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz')"
+      interval: 10s
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  # --- observability -----------------------------------------------------------------------------------
+  # Alloy: receives OTLP traces and metrics from the services, reads every vaani container's stdout,
+  # and forwards to Tempo, Prometheus and Loki.
+  alloy:
+    image: grafana/alloy:v1.22.0
+    command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy /etc/alloy/config.alloy
+    volumes:
+      - ./ops/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - alloydata:/var/lib/alloy
+    ports: ["127.0.0.1:12345:12345"]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-remote-write-receiver
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./ops/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  loki:
+    image: grafana/loki:3.7.11
+    command: -config.file=/etc/loki/loki.yaml
+    volumes:
+      - ./ops/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - lokidata:/loki
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 384m } } }
+
+  tempo:
+    image: grafana/tempo:2.10.10
+    command: -config.file=/etc/tempo/tempo.yaml
+    volumes:
+      - ./ops/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempodata:/var/tempo
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3300}
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports: ["127.0.0.1:3300:3000"]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  # LLM traces, prompt versions and eval results (the agent sends to it from Day 2)
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    environment:
+      PHOENIX_WORKING_DIR: /phoenix
+    volumes: [phoenixdata:/phoenix]
+    ports: ["127.0.0.1:6006:6006"]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  uptime:
+    image: louislam/uptime-kuma:2.5.13
+    volumes: [uptimedata:/app/data]
+    ports: ["127.0.0.1:3311:3001"]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 192m } } }
+
+volumes:
+  pgdata:
+  alloydata:
+  promdata:
+  lokidata:
+  tempodata:
+  grafanadata:
+  phoenixdata:
+  uptimedata:
