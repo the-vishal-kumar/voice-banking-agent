@@ -8,6 +8,8 @@ returns 404 instead of another customer's data.
 """
 
 import datetime as dt
+import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -52,18 +54,67 @@ app = FastAPI(title="Gyaan Bank core banking (mock)", version="1", docs_url="/do
 LOCK_AFTER = 3
 
 
-def _token(name: str) -> str:
-    return os.environ.get(name, "")
+SESSION_TTL_S = 30 * 60
+
+
+def _required_secret(name: str) -> str:
+    """Fail closed: an unset or short secret stops the service at boot instead of matching an empty header."""
+    value = os.environ.get(name, "")
+    if len(value) < 16:
+        raise RuntimeError(f"{name} must be set to at least 16 characters")
+    return value
+
+
+SERVICE_TOKEN = _required_secret("CORE_BANK_TOKEN")
+ADMIN_TOKEN = _required_secret("ADMIN_TOKEN")
+# ponytail: per-process signing key, so a restart ends every session and callers verify again.
+# A shared secret is needed if this API ever runs as more than one process.
+_SESSION_KEY = secrets.token_bytes(32)
+
+
+def _bearer(authorization: str, expected: str) -> bool:
+    return secrets.compare_digest(authorization.encode(), f"Bearer {expected}".encode())
 
 
 def service_auth(authorization: Annotated[str, Header()] = "") -> None:
-    if not secrets.compare_digest(authorization, f"Bearer {_token('CORE_BANK_TOKEN')}"):
+    if not _bearer(authorization, SERVICE_TOKEN):
         raise HTTPException(401, "bad service token")
 
 
 def admin_auth(authorization: Annotated[str, Header()] = "") -> None:
-    if not secrets.compare_digest(authorization, f"Bearer {_token('ADMIN_TOKEN')}"):
+    if not _bearer(authorization, ADMIN_TOKEN):
         raise HTTPException(401, "bad admin token")
+
+
+def _sign(customer_id: int, expires: int, call: str) -> str:
+    return hmac.new(_SESSION_KEY, f"{customer_id}.{expires}.{call}".encode(), hashlib.sha256).hexdigest()
+
+
+def issue_session(customer_id: int) -> str:
+    expires = int(time.time()) + SESSION_TTL_S
+    return f"{customer_id}.{expires}.{_sign(customer_id, expires, telemetry.call_id.get())}"
+
+
+def check_session(customer_id: int, token: str) -> None:
+    """The service token proves the caller is our agent; this proves *this* customer passed the second factor,
+    on this call, recently, and is still active. A wrong or hallucinated customer id fails here."""
+    try:
+        cid, expires, sig = token.split(".")
+        valid = (
+            int(cid) == customer_id
+            and int(expires) > time.time()
+            and hmac.compare_digest(sig, _sign(customer_id, int(expires), telemetry.call_id.get()))
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise HTTPException(401, "customer not verified on this call")
+    if one("SELECT status FROM customers WHERE id = %s", customer_id)["status"] != "active":
+        raise HTTPException(403, "customer is not active")
+
+
+def verified_customer(customer_id: int, x_customer_session: Annotated[str, Header()] = "") -> None:
+    check_session(customer_id, x_customer_session)
 
 
 @app.middleware("http")
@@ -108,6 +159,8 @@ def healthz():
 
 
 v1 = [Depends(service_auth)]
+# Everything about one customer: service token plus a session from /verify for that customer.
+v1c = [Depends(service_auth), Depends(verified_customer)]
 
 
 # --- identity ---------------------------------------------------------------------------------------------
@@ -166,7 +219,14 @@ def verify(customer_id: int, body: VerifyIn):
         telemetry.log(
             log, logging.INFO, "verify ok", customer_id=customer_id, factor="dob" if body.dob else "card_last4"
         )
-        return {"verified": True, "locked": False, "reason": None, "attempts_left": LOCK_AFTER}
+        return {
+            "verified": True,
+            "locked": False,
+            "reason": None,
+            "attempts_left": LOCK_AFTER,
+            "session": issue_session(customer_id),
+            "session_expires_in": SESSION_TTL_S,
+        }
     row = one(
         "UPDATE customers SET failed_auth = failed_auth + 1, "
         "status = CASE WHEN failed_auth + 1 >= %s THEN 'locked' ELSE status END "
@@ -189,7 +249,7 @@ def verify(customer_id: int, body: VerifyIn):
 # --- accounts and cards -----------------------------------------------------------------------------------
 
 
-@app.get("/v1/customers/{customer_id}/accounts", dependencies=v1)
+@app.get("/v1/customers/{customer_id}/accounts", dependencies=v1c)
 def accounts(customer_id: int):
     return q(
         "SELECT id, kind, right(account_no, 4) AS account_last4, balance, status, "
@@ -201,7 +261,7 @@ def accounts(customer_id: int):
     )
 
 
-@app.get("/v1/customers/{customer_id}/accounts/{account_id}/transactions", dependencies=v1)
+@app.get("/v1/customers/{customer_id}/accounts/{account_id}/transactions", dependencies=v1c)
 def account_transactions(customer_id: int, account_id: int, limit: Annotated[int, Query(le=50)] = 10):
     one(
         "SELECT 1 FROM accounts WHERE id = %s AND (customer_id = %s OR joint_holder_id = %s)",
@@ -217,7 +277,7 @@ def account_transactions(customer_id: int, account_id: int, limit: Annotated[int
     )
 
 
-@app.get("/v1/customers/{customer_id}/cards", dependencies=v1)
+@app.get("/v1/customers/{customer_id}/cards", dependencies=v1c)
 def cards(customer_id: int):
     return q(
         "SELECT id, kind, network, last4, status, expires_on, blocked_reason, blocked_at, credit_limit, "
@@ -226,7 +286,7 @@ def cards(customer_id: int):
     )
 
 
-@app.get("/v1/customers/{customer_id}/cards/{card_id}/transactions", dependencies=v1)
+@app.get("/v1/customers/{customer_id}/cards/{card_id}/transactions", dependencies=v1c)
 def card_transactions(customer_id: int, card_id: int, limit: Annotated[int, Query(le=50)] = 10):
     card = one("SELECT kind, account_id FROM cards WHERE id = %s AND customer_id = %s", card_id, customer_id)
     if card["kind"] == "debit":  # debit spends post to the linked account
@@ -243,7 +303,7 @@ class BlockIn(BaseModel):
     reason: Literal["lost", "stolen", "damaged", "suspicious"]
 
 
-@app.post("/v1/customers/{customer_id}/cards/{card_id}/block", dependencies=v1)
+@app.post("/v1/customers/{customer_id}/cards/{card_id}/block", dependencies=v1c)
 def block_card(customer_id: int, card_id: int, body: BlockIn):
     """Permanent. Idempotent: blocking a blocked card reports when it was blocked."""
     card = one(
@@ -280,7 +340,7 @@ def block_card(customer_id: int, card_id: int, body: BlockIn):
 # --- loans and tickets ------------------------------------------------------------------------------------
 
 
-@app.get("/v1/customers/{customer_id}/loans", dependencies=v1)
+@app.get("/v1/customers/{customer_id}/loans", dependencies=v1c)
 def loans(customer_id: int):
     return q(
         "SELECT id, kind, right(loan_no, 4) AS loan_last4, principal, outstanding, rate_pct, emi, "
@@ -299,7 +359,11 @@ SLA_DAYS = {"dispute": 30, "complaint": 7, "handoff": 1}
 
 
 @app.post("/v1/customers/{customer_id}/tickets", dependencies=v1, status_code=201)
-def create_ticket(customer_id: int, body: TicketIn):
+def create_ticket(customer_id: int, body: TicketIn, x_customer_session: Annotated[str, Header()] = ""):
+    """Disputes and complaints need a verified customer. A plain handoff doesn't: a locked-out caller is
+    exactly who needs a human, and the ticket reveals nothing about the account."""
+    if body.kind != "handoff" or body.transaction_id is not None:
+        check_session(customer_id, x_customer_session)
     one("SELECT 1 FROM customers WHERE id = %s", customer_id)
     if body.transaction_id is not None:  # only the customer's own transactions can be disputed
         one(
@@ -335,7 +399,7 @@ def create_ticket(customer_id: int, body: TicketIn):
     return {**row, "duplicate": False}
 
 
-@app.get("/v1/customers/{customer_id}/tickets", dependencies=v1)
+@app.get("/v1/customers/{customer_id}/tickets", dependencies=v1c)
 def tickets(customer_id: int):
     return q(
         "SELECT ticket_no, kind, summary, status, created_at, due_by FROM tickets WHERE customer_id = %s "

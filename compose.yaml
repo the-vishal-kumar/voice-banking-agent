@@ -59,6 +59,19 @@ services:
     deploy: { resources: { limits: { memory: 256m } } }
 
   # --- observability -----------------------------------------------------------------------------------
+  # Alloy reads container logs through this proxy instead of holding the Docker socket: it allows only
+  # GET on /containers (list, inspect, logs) and /networks (discovery labels). No exec, no create, no writes.
+  dockerproxy:
+    image: tecnativa/docker-socket-proxy:3.4
+    environment:
+      CONTAINERS: 1
+      NETWORKS: 1
+      POST: 0
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    networks: [dockersock] # only Alloy can reach it: container inspect shows other containers' env
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 64m } } }
+
   # Alloy: receives OTLP traces and metrics from the services, reads every vaani container's stdout,
   # and forwards to Tempo, Prometheus and Loki.
   alloy:
@@ -66,11 +79,12 @@ services:
     command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy /etc/alloy/config.alloy
     volumes:
       - ./ops/alloy/config.alloy:/etc/alloy/config.alloy:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - /proc:/host/proc:ro
+      - /proc:/host/proc:ro # host CPU/memory/disk metrics, read-only
       - /sys:/host/sys:ro
       - alloydata:/var/lib/alloy
     ports: ["127.0.0.1:12345:12345"]
+    depends_on: [dockerproxy]
+    networks: [default, dockersock]
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 256m } } }
 
@@ -139,6 +153,11 @@ services:
     ports: ["127.0.0.1:3311:3001"]
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 192m } } }
+
+networks:
+  default:
+  dockersock:
+    internal: true
 
 volumes:
   pgdata:

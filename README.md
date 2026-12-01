@@ -25,7 +25,7 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech      
 | Part | What it does |
 |---|---|
 | `src/vaani/seed` | Builds the bank from a seed: 200 customers, ~43,000 transactions over 6 months, debit and credit cards, loans, tickets, and policy documents (fees, lost card, disputes, KYC, hours) |
-| `src/vaani/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
+| `src/vaani/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, then a session bound to that customer and call for everything else: accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
 | `src/vaani/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |

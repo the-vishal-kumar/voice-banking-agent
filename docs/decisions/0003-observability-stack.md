@@ -8,6 +8,7 @@ The system has to be debuggable from its telemetry alone: one slow or wrong call
 ## Decision
 - **OpenTelemetry** in the services for traces and metrics; JSON logs on stdout.
 - **Grafana Alloy** as the single collector: receives OTLP, reads container logs from Docker, scrapes host metrics. One component instead of an OpenTelemetry Collector plus a log shipper plus node-exporter.
+- **Docker socket behind a proxy.** Alloy reads container logs through a socket proxy that allows only read requests on containers and networks, on a private network that only Alloy joins (container details include other containers' environment variables). Mounting the Docker socket into Alloy directly would give anything that compromised it root on the host.
 - **Prometheus** (metrics), **Loki** (logs), **Tempo** (traces), **Grafana** (dashboards and alerts). Tempo's metrics generator turns traces into per-service request, error and latency metrics and a service graph.
 - **Phoenix** for LLM traces, prompt versions and eval runs.
 - **Uptime Kuma** for the public status page.
