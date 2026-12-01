@@ -2,11 +2,14 @@
 SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
+# Host-run agent and e2e test: the same local LiveKit dev credentials compose uses
+export LIVEKIT_API_KEY ?= devkey
+export LIVEKIT_API_SECRET ?= secret
 
-.PHONY: help env up down seed ps logs test lint fmt fault-slow fault-clear prune prod-nginx prod-cert
+.PHONY: help env up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert
 
 help: ## list commands
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
 
 env: ## create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
@@ -15,6 +18,7 @@ up: env ## build and start everything, then seed the bank if it's empty
 	$(COMPOSE) up -d --build --wait
 	@$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -tAc "SELECT to_regclass('customers')" | grep -q customers \
 		|| $(MAKE) seed
+	@echo "call page  http://localhost:8200"
 	@echo "core bank  http://localhost:8100/docs"
 	@echo "grafana    http://localhost:3300  (admin / GRAFANA_ADMIN_PASSWORD)"
 	@echo "phoenix    http://localhost:6006"
@@ -43,6 +47,13 @@ lint: ## ruff check and format check
 
 fmt: ## format
 	uv run ruff format . && uv run ruff check --fix .
+
+agent: ## run the voice agent on the host instead of in compose (fallback if container media fails)
+	LIVEKIT_URL=ws://localhost:7880 CORE_BANK_URL=http://localhost:8100 \
+		uv run --env-file .env python -m voice_banking_agent.agent dev
+
+e2e: ## voice test against the running stack: calls as Aarav and listens for the balance (uses provider credits)
+	E2E=1 uv run --env-file .env pytest -q tests/test_e2e_voice.py
 
 fault-slow: ## drill: make core-bank transactions 1.5 s slow (make fault-slow t=cards ms=3000)
 	curl -s -X PUT localhost:8100/admin/faults -H "Authorization: Bearer $$(grep ^ADMIN_TOKEN .env | cut -d= -f2)" \

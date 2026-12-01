@@ -1,0 +1,165 @@
+"""End-to-end voice test: a real call to the running stack, as Aarav, by voice.
+
+Opt in: E2E=1 and DEEPGRAM_API_KEY set, with `make up` running and the bank seeded (Aarav not locked).
+`make e2e` runs it. It joins the call like the browser does, hears Vaani through speech to text, answers
+with synthesised speech, and checks the spoken balance against the core bank. It only ever says the
+correct date of birth, so it never uses up Aarav's attempts.
+"""
+
+import asyncio
+import json
+import os
+import re
+import secrets
+import time
+
+import aiohttp
+import httpx
+import pytest
+
+from voice_banking_agent.agent.speech import rupees_in_words
+
+pytestmark = pytest.mark.skipif(
+    not (os.environ.get("E2E") == "1" and os.environ.get("DEEPGRAM_API_KEY")),
+    reason="voice e2e: E2E=1 and DEEPGRAM_API_KEY, against a running stack (make e2e)",
+)
+
+AARAV, AARAV_DOB = "+915000000001", "1990-04-12"
+WEB = "http://localhost:8200"
+CORE_BANK = os.environ.get("E2E_CORE_BANK_URL", "http://localhost:8100")
+RATE = 16000
+UNIT_ALIASES = {"lac": "lakh", "lack": "lakh", "lakhs": "lakh", "lacs": "lakh", "rupee": "rupees", "paisa": "paise"}
+
+
+def normalise(text: str) -> str:
+    text = re.sub(r"[^a-z ]", "", text.lower().replace("-", " "))
+    return " ".join(UNIT_ALIASES.get(w, w) for w in text.split())
+
+
+def expected_balance() -> tuple[str, dict, dict]:
+    headers = {"Authorization": f"Bearer {os.environ['CORE_BANK_TOKEN']}", "x-call-id": f"e2e-{secrets.token_hex(6)}"}
+    with httpx.Client(base_url=CORE_BANK, headers=headers, timeout=5) as c:
+        who = c.post("/v1/customers/lookup", json={"phone": AARAV}).json()
+        ver = c.post(f"/v1/customers/{who['customer_id']}/verify", json={"dob": AARAV_DOB}).json()
+        assert ver.get("verified"), f"Aarav could not verify (status {who.get('status')}): run make seed"
+        accounts = c.get(
+            f"/v1/customers/{who['customer_id']}/accounts", headers={"x-customer-session": ver["session"]}
+        ).json()
+    return rupees_in_words(str(accounts[0]["balance"])), who, ver
+
+
+async def synthesise(session: aiohttp.ClientSession, text: str) -> bytes:
+    async with session.post(
+        "https://api.deepgram.com/v1/speak",
+        params={"model": "aura-2-thalia-en", "encoding": "linear16", "sample_rate": str(RATE), "container": "none"},
+        headers={"Authorization": f"Token {os.environ['DEEPGRAM_API_KEY']}"},
+        json={"text": text},
+    ) as r:
+        r.raise_for_status()
+        return await r.read()
+
+
+async def say(source, pcm: bytes) -> None:
+    """Publish 16-bit mono PCM at real-time pace, then 2 s of silence so the agent's VAD ends the turn."""
+    from livekit import rtc
+
+    pcm += b"\0" * (RATE * 2 * 2)
+    step = RATE // 100 * 2  # 10 ms
+    start = time.monotonic()
+    for i, off in enumerate(range(0, len(pcm) - step + 1, step)):
+        await source.capture_frame(rtc.AudioFrame(pcm[off : off + step], RATE, 1, RATE // 100))
+        await asyncio.sleep(max(0, start + (i + 1) * 0.01 - time.monotonic()))
+
+
+async def wait_for(transcript: list[str], phrase: str, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while normalise(phrase) not in normalise(" ".join(transcript)):
+        if time.monotonic() > deadline:
+            raise TimeoutError(phrase)
+        await asyncio.sleep(0.2)
+
+
+async def call_and_listen(expected_rupees: str) -> list[str]:
+    from livekit import rtc
+
+    transcript: list[str] = []
+    async with aiohttp.ClientSession() as http:
+        async with http.post(f"{WEB}/token", json={"phone": AARAV}) as r:
+            r.raise_for_status()
+            join = await r.json()
+
+        stt = await http.ws_connect(
+            "wss://api.deepgram.com/v1/listen",
+            params={
+                "model": "nova-3",
+                "language": "en-IN",
+                "encoding": "linear16",
+                "sample_rate": str(RATE),
+                "channels": "1",
+                "smart_format": "false",
+                "numerals": "false",
+            },
+            headers={"Authorization": f"Token {os.environ['DEEPGRAM_API_KEY']}"},
+        )
+        room = rtc.Room()
+        tasks: list[asyncio.Task] = []
+
+        async def pump(track) -> None:
+            async for ev in rtc.AudioStream(track, sample_rate=RATE, num_channels=1):
+                await stt.send_bytes(bytes(ev.frame.data))
+
+        async def read_stt() -> None:
+            async for msg in stt:
+                if msg.type != aiohttp.WSMsgType.TEXT:
+                    continue
+                data = json.loads(msg.data)
+                if data.get("type") == "Results" and data.get("is_final"):
+                    text = data["channel"]["alternatives"][0]["transcript"]
+                    if text:
+                        transcript.append(text)
+
+        @room.on("track_subscribed")
+        def _on_track(track, _pub, _participant) -> None:
+            if track.kind == rtc.TrackKind.KIND_AUDIO:
+                tasks.append(asyncio.create_task(pump(track)))
+
+        tasks.append(asyncio.create_task(read_stt()))
+        await room.connect(join["url"], join["token"])
+        source = rtc.AudioSource(RATE, 1)
+        await room.local_participant.publish_track(
+            rtc.LocalAudioTrack.create_audio_track("mic", source),
+            rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE),
+        )
+        try:
+            await wait_for(transcript, "date of birth", 20)
+            await say(source, await synthesise(http, "My date of birth is the twelfth of April, nineteen ninety."))
+            await wait_for(transcript, "help you today", 20)
+            await say(source, await synthesise(http, "What's my balance?"))
+            await wait_for(transcript, expected_rupees, 30)
+            await asyncio.sleep(3)  # catch anything spoken after the balance line
+        except TimeoutError:
+            pass  # the assertions below report what was heard
+        finally:
+            await room.disconnect()
+            await stt.send_str(json.dumps({"type": "CloseStream"}))
+            await asyncio.sleep(1)
+            await stt.close()
+            for t in tasks:
+                t.cancel()
+    return transcript
+
+
+def test_balance_call_by_voice():
+    expected, who, ver = expected_balance()
+    expected_rupees = re.match(r".*?\brupees?\b", expected).group(0)
+    transcript = asyncio.run(call_and_listen(expected_rupees))
+    heard = normalise(" ".join(transcript))
+    report = (
+        f"\ntranscript: {' | '.join(transcript)}\nexpected: {expected}\n"
+        f"lookup status: {who.get('status')}\nattempts_left: {ver.get('attempts_left')}"
+    )
+    print(report)
+    assert normalise(expected_rupees) in heard, report
+    # each tool turn is exactly one utterance: the template, said once, with nothing from the LLM around it
+    assert heard.count(normalise("help you today")) == 1, report
+    assert heard.count(normalise(expected_rupees)) == 1, report

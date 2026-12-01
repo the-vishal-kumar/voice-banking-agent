@@ -10,6 +10,8 @@ x-app: &app
     OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
     OTEL_SEMCONV_STABILITY_OPT_IN: http
     ENV: ${ENV:-dev}
+    LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+    LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
   restart: unless-stopped
   depends_on:
     db: { condition: service_healthy }
@@ -57,6 +59,31 @@ services:
       test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz')"
       interval: 10s
     deploy: { resources: { limits: { memory: 256m } } }
+
+  # --- voice: media server, the agent, and the call page --------------------------------------------------
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --udp-port 7882
+    ports: ["127.0.0.1:7880:7880", "127.0.0.1:7881:7881", "127.0.0.1:7882:7882/udp"]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  agent:
+    <<: *app
+    command: python -m voice_banking_agent.agent start
+    network_mode: "service:livekit" # shares livekit's network: 127.0.0.1 candidates reach the server
+    environment: { <<: *app-env, LIVEKIT_URL: "ws://127.0.0.1:7880", CORE_BANK_URL: "http://corebank:8100" }
+    depends_on: { corebank: { condition: service_healthy }, livekit: { condition: service_started } }
+    deploy: { resources: { limits: { memory: 1g } } }
+
+  web:
+    <<: *app
+    command: uvicorn voice_banking_agent.web.app:app --host 0.0.0.0 --port 8200 --no-access-log
+    ports: ["127.0.0.1:8200:8200"]
+    healthcheck:
+      test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8200/healthz')"
+      interval: 10s
+    deploy: { resources: { limits: { memory: 128m } } }
 
   # --- observability -----------------------------------------------------------------------------------
   # Alloy reads container logs through this proxy instead of holding the Docker socket: it allows only
