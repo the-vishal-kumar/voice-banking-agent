@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call Gyaan Bank</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; margin: 0; }
+  main { max-width: 26rem; margin: 3rem auto; padding: 0 1rem; }
+  label, select, button { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+  label { margin-bottom: .25rem; }
+  select, button { padding: .6rem; margin-bottom: 1rem; }
+  button { background: ButtonFace; color: ButtonText; border: 1px solid GrayText; border-radius: .4rem; cursor: pointer; }
+  button:focus-visible, select:focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+  #status { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Call Gyaan Bank</h1>
+  <p>Pick a demo caller and talk to Vaani, the bank's voice assistant.</p>
+  <label for="caller">Demo caller</label>
+  <select id="caller" aria-label="Demo caller"></select>
+  <button id="call" type="button" aria-label="Call Gyaan Bank">Call Gyaan Bank</button>
+  <p id="status" aria-live="polite"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.0/dist/livekit-client.umd.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const select = $("caller"), button = $("call"), statusEl = $("status");
+let room = null;
+
+function idle(message) {
+  room = null;
+  button.textContent = "Call Gyaan Bank";
+  button.setAttribute("aria-label", "Call Gyaan Bank");
+  button.disabled = false;
+  select.disabled = false;
+  statusEl.textContent = message;
+}
+
+async function loadCallers() {
+  try {
+    const callers = await (await fetch("/callers")).json();
+    for (const c of callers) select.add(new Option(`${c.name} (${c.phone})`, c.phone));
+    select.selectedIndex = 0;
+  } catch {
+    statusEl.textContent = "Could not load callers";
+  }
+}
+
+async function call() {
+  button.disabled = select.disabled = true;
+  statusEl.textContent = "Connecting…";
+  try {
+    const res = await fetch("/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: select.value }),
+    });
+    if (!res.ok) throw new Error("token");
+    const { url, token } = await res.json();
+    const r = new LivekitClient.Room();
+    room = r;
+    r.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+      if (track.kind === LivekitClient.Track.Kind.Audio) document.body.appendChild(track.attach());
+    });
+    r.on(LivekitClient.RoomEvent.Disconnected, () => idle("Call ended"));
+    await r.connect(url, token);
+    await r.startAudio();
+    await r.localParticipant.setMicrophoneEnabled(true);
+    button.textContent = "Hang up";
+    button.setAttribute("aria-label", "Hang up");
+    button.disabled = false;
+    statusEl.textContent = "In call";
+  } catch (e) {
+    if (room) room.disconnect();
+    idle("Could not start the call. Check the microphone and try again.");
+  }
+}
+
+button.addEventListener("click", () => (room ? room.disconnect() : call()));
+loadCallers();
+</script>
+</body>
+</html>
