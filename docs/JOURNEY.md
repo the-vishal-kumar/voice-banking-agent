@@ -66,6 +66,7 @@ Every approach we tried and dropped, why, and what replaced it. One row per dead
 | 2 Dec | The agent on the host network next to LiveKit in production | It could reach every service bound to 127.0.0.1 on the box (found by security review) | The agent stays on the project network and reaches LiveKit as a caller does: signalling via nginx, media to the public address |
 | 2 Dec | Mounting all of `/etc/letsencrypt` into LiveKit for TURN | It exposed every private key on the box, not just this site's (found by security review) | Mount only this certificate's `live/` and `archive/` folders |
 | 2 Dec | Opening only LiveKit's media range (50000–60000/udp) | Its TURN server relays media on 30000–40000/udp, which the firewall blocked | Opened 30000–40000/udp; the setup script is now in the repo (`ops/server/bootstrap.sh`) |
+| 2 Dec | `ufw --force reset` at the start of the server setup script | The firewall is off between the reset and the final enable; re-running it on the live box would open that window again (found by security review) | Add rules in place, SSH first, then enable; no reset, safe to re-run |
 ## Tue 1 Dec 2026
 
 **The brief.** One line: "Build a Voice AI Banking Customer Support Agent." The assignment is graded on engineering quality, architecture, product thinking, documentation and ownership, and the interview rounds after it dig into tradeoffs, production debugging from logs and metrics, and leadership. So the plan optimises for a system that's easy to inspect, not only one that demos well. Deadline: Thu 3 Dec, 23:59.

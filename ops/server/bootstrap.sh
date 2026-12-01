@@ -17,11 +17,10 @@ mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-keys-only.conf
 sshd -t && systemctl reload ssh
 
-echo "== firewall"
-ufw --force reset >/dev/null
+echo "== firewall (rules added in place, never a reset: no window with the firewall off; safe to re-run)"
+ufw allow 22/tcp comment 'ssh' >/dev/null # first, so enabling can't lock us out
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
-ufw allow 22/tcp comment 'ssh' >/dev/null
 ufw allow 80/tcp comment 'http (certbot, redirect)' >/dev/null
 ufw allow 443/tcp comment 'https' >/dev/null
 ufw allow 7881/tcp comment 'livekit webrtc tcp fallback' >/dev/null
