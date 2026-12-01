@@ -59,14 +59,22 @@ prune: ## remove this project's unused images and the build cache (never volumes
 DOMAIN := phone-banking-agent.gyaan.fun
 HOSTS  := $(DOMAIN) lk.$(DOMAIN) turn.$(DOMAIN) grafana.$(DOMAIN) traces.$(DOMAIN) status.$(DOMAIN)
 
-prod-nginx: ## server: install the nginx site, holding page and traces login, then reload
+# The ops login (traces and status hosts) lives outside the project directory: .env is loaded into the
+# app containers, and this password has no business there. bcrypt hash, readable only by root and nginx.
+OPS_SECRET := /root/.voice-banking-agent-ops-login
+
+prod-nginx: ## server: install the nginx site, holding page and the ops login, then reload
 	install -d /var/www/voice-banking-agent
 	install -m 644 ops/nginx/index.html /var/www/voice-banking-agent/index.html
 	install -m 644 ops/nginx/voice-banking-agent.conf /etc/nginx/sites-available/voice-banking-agent.conf
 	ln -sf /etc/nginx/sites-available/voice-banking-agent.conf /etc/nginx/sites-enabled/voice-banking-agent.conf
 	@test -f /etc/nginx/voice-banking-agent.htpasswd || { \
-		pw=$$(openssl rand -hex 12); printf 'admin:%s\n' "$$(openssl passwd -apr1 $$pw)" > /etc/nginx/voice-banking-agent.htpasswd; \
-		echo "TRACES_PASSWORD=$$pw" >> .env; echo "traces login: admin / TRACES_PASSWORD in .env"; }
+		command -v htpasswd >/dev/null || apt-get install -y -qq apache2-utils >/dev/null; \
+		pw=$$(openssl rand -hex 12); \
+		install -m 600 /dev/null $(OPS_SECRET); printf 'user=admin\npassword=%s\n' "$$pw" > $(OPS_SECRET); \
+		install -m 640 -o root -g www-data /dev/null /etc/nginx/voice-banking-agent.htpasswd; \
+		htpasswd -bB /etc/nginx/voice-banking-agent.htpasswd admin "$$pw" 2>/dev/null; \
+		echo "ops login (traces, status): user admin, password in $(OPS_SECRET)"; }
 	nginx -t && systemctl reload nginx
 
 prod-cert: ## server: one Let's Encrypt certificate for every host, with the HTTPS redirect
