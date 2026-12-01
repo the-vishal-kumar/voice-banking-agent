@@ -4,9 +4,13 @@ import hashlib
 import json
 import logging
 import random
+import sqlite3
+
+import pytest
 
 from voice_banking_agent import telemetry
 from voice_banking_agent.corebank import faults
+from voice_banking_agent.ops import uptime_provision
 from voice_banking_agent.seed.generate import DEMO_CALLERS, Generator
 
 AS_OF = dt.date(2026, 12, 1)
@@ -77,3 +81,47 @@ async def _timed(path):
     t = loop.time()
     await faults.apply(path)
     return loop.time() - t
+
+
+def test_uptime_provision_twice_leaves_no_duplicates(tmp_path):
+    db_path = tmp_path / "kuma.db"
+    db = sqlite3.connect(db_path)
+    db.executescript(
+        """
+        CREATE TABLE status_page (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+            icon TEXT NOT NULL, theme TEXT NOT NULL, published BOOLEAN NOT NULL DEFAULT 1);
+        CREATE TABLE "group" (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            public BOOLEAN NOT NULL DEFAULT 0, weight INTEGER NOT NULL DEFAULT 1000, status_page_id INTEGER);
+        CREATE TABLE monitor (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active BOOLEAN NOT NULL DEFAULT 1,
+            user_id INTEGER, interval INTEGER NOT NULL DEFAULT 20, url TEXT, type TEXT,
+            maxretries INTEGER NOT NULL DEFAULT 0,
+            accepted_statuscodes_json TEXT NOT NULL DEFAULT '["200-299"]', retry_interval INTEGER NOT NULL DEFAULT 0,
+            method TEXT NOT NULL DEFAULT 'GET', timeout DOUBLE NOT NULL DEFAULT 0);
+        CREATE TABLE monitor_group (id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id INTEGER NOT NULL,
+            group_id INTEGER NOT NULL, weight INTEGER NOT NULL DEFAULT 1000);
+        INSERT INTO monitor (name, url) VALUES ('Grafana', 'http://stale'), ('Mine', 'http://keep');
+        """
+    )
+    db.commit()
+    db.close()
+    env = {"UPTIME_URL_GRAFANA": "https://grafana.example/api/health"}
+
+    def counts():
+        with sqlite3.connect(db_path) as c:
+            return [
+                c.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]  # noqa: S608
+                for t in ("status_page", "group", "monitor", "monitor_group")
+            ]
+
+    uptime_provision.provision(str(db_path), env)
+    assert counts() == [1, 1, 6, 5]  # 5 ours + the unrelated "Mine"
+    uptime_provision.provision(str(db_path), env)
+    assert counts() == [1, 1, 6, 5]
+    with sqlite3.connect(db_path) as c:
+        assert c.execute("SELECT url FROM monitor WHERE name='Grafana'").fetchall() == [(env["UPTIME_URL_GRAFANA"],)]
+        assert c.execute("SELECT url FROM monitor WHERE name='Web health'").fetchone() == ("http://web:8200/healthz",)
+
+    with sqlite3.connect(db_path) as c:
+        c.execute("ALTER TABLE monitor DROP COLUMN timeout")
+    with pytest.raises(SystemExit, match="'timeout'"):
+        uptime_provision.provision(str(db_path), env)
