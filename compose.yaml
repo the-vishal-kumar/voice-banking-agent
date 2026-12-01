@@ -1,8 +1,14 @@
 # Local stack: `make up`. Production runs the same file as project `voice-banking-agent` (make prod-up).
 name: voice-banking-agent-dev
 
+# Container logs rotate: unrotated json-file logs are the main disk risk on a 4 GB box.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
 x-app: &app
   build: .
+  logging: *logging
   image: voice-banking-agent-app:${GIT_SHA:-dev}
   env_file: .env
   environment: &app-env
@@ -17,6 +23,7 @@ x-app: &app
 services:
   db:
     image: pgvector/pgvector:0.8.7-pg17
+    logging: *logging
     environment:
       POSTGRES_USER: voice_banking_agent
       POSTGRES_DB: voice_banking_agent
@@ -27,7 +34,7 @@ services:
       interval: 5s
       retries: 20
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 512m } } }
+    deploy: { resources: { limits: { memory: 320m } } }
 
   # One-shot: rebuild Gyaan Bank's data. `make seed`
   seed:
@@ -56,25 +63,35 @@ services:
     healthcheck:
       test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz')"
       interval: 10s
-    deploy: { resources: { limits: { memory: 256m } } }
+    deploy: { resources: { limits: { memory: 160m } } }
 
   # --- voice: media server, the agent, and the call page --------------------------------------------------
   livekit:
     image: livekit/livekit-server:v1.13.11
-    command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --udp-port 7882
+    logging: *logging
+    # --config adds only the metrics port (6789) to --dev; keys still come from LIVEKIT_KEYS
+    command: --dev --config /etc/livekit.yaml --bind 0.0.0.0 --node-ip 127.0.0.1 --udp-port 7882
     environment: # the same key and secret the agent and web service read from .env; no built-in dev key
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET in .env}"
+      GOMEMLIMIT: 270MiB
+    volumes: [./ops/livekit/livekit.dev.yaml:/etc/livekit.yaml:ro]
     ports: ["127.0.0.1:7880:7880", "127.0.0.1:7881:7881", "127.0.0.1:7882:7882/udp"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 256m } } }
+    deploy: { resources: { limits: { memory: 320m } } }
 
   agent:
     <<: *app
-    command: python -m voice_banking_agent.agent start
+    # Each call runs in its own job process; they share counters through Prometheus multiprocess files in
+    # this directory, served on :9464 by the worker. It must exist before Python imports the metrics.
+    command: sh -c "mkdir -p /tmp/voice-banking-agent-metrics && exec python -m voice_banking_agent.agent start"
     network_mode: "service:livekit" # shares livekit's network: 127.0.0.1 candidates reach the server
-    environment: { <<: *app-env, LIVEKIT_URL: "ws://127.0.0.1:7880", CORE_BANK_URL: "http://corebank:8100" }
+    environment:
+      <<: *app-env
+      LIVEKIT_URL: "ws://127.0.0.1:7880"
+      CORE_BANK_URL: "http://corebank:8100"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/voice-banking-agent-metrics
     depends_on: { corebank: { condition: service_healthy }, livekit: { condition: service_started } }
-    deploy: { resources: { limits: { memory: 1g } } }
+    deploy: { resources: { limits: { memory: 896m } } }
 
   web:
     <<: *app
@@ -83,13 +100,14 @@ services:
     healthcheck:
       test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8200/healthz')"
       interval: 10s
-    deploy: { resources: { limits: { memory: 128m } } }
+    deploy: { resources: { limits: { memory: 96m } } }
 
   # --- observability -----------------------------------------------------------------------------------
   # Alloy reads container logs through this proxy instead of holding the Docker socket: it allows only
   # GET on /containers (list, inspect, logs) and /networks (discovery labels). No exec, no create, no writes.
   dockerproxy:
     image: tecnativa/docker-socket-proxy:3.4
+    logging: *logging
     environment:
       CONTAINERS: 1
       NETWORKS: 1
@@ -97,29 +115,42 @@ services:
     volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
     networks: [dockersock] # only Alloy can reach it: container inspect shows other containers' env
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 64m } } }
+    deploy: { resources: { limits: { memory: 32m } } }
 
   # Alloy: receives OTLP traces and metrics from the services, reads every voice-banking-agent container's stdout,
   # and forwards to Tempo, Prometheus and Loki.
   alloy:
     image: grafana/alloy:v1.22.0
+    logging: *logging
     command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy /etc/alloy/config.alloy
     volumes:
       - ./ops/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /proc:/host/proc:ro # host CPU/memory/disk metrics, read-only
       - /sys:/host/sys:ro
       - alloydata:/var/lib/alloy
+    # Alloy has no env_file: every sys.env() name in config.alloy is listed here. Production values go in the
+    # server .env. An empty LIVEKIT_METRICS_ADDR turns the LiveKit scrape off (rollback, see dev notes).
+    environment:
+      GOMEMLIMIT: 240MiB
+      AGENT_METRICS_ADDR: ${AGENT_METRICS_ADDR:-livekit:9464}
+      LIVEKIT_METRICS_ADDR: ${LIVEKIT_METRICS_ADDR-livekit:6789}
+      PROBE_COREBANK_URL: ${PROBE_COREBANK_URL:-http://corebank:8100/healthz}
+      PROBE_WEB_URL: ${PROBE_WEB_URL:-http://web:8200/healthz}
+      LIVEKIT_PROBE_URL: ${LIVEKIT_PROBE_URL:-http://livekit:7880/}
+      PROBE_GRAFANA_URL: ${PROBE_GRAFANA_URL:-http://grafana:3000/api/health}
     ports: ["127.0.0.1:12345:12345"]
     depends_on: [dockerproxy]
     networks: [default, dockersock]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 256m } } }
+    deploy: { resources: { limits: { memory: 288m } } }
 
   prometheus:
     image: prom/prometheus:v3.16.0
+    logging: *logging
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
       - --web.enable-remote-write-receiver
       - --enable-feature=exemplar-storage
     volumes:
@@ -127,28 +158,33 @@ services:
       - promdata:/prometheus
     ports: ["127.0.0.1:9090:9090"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 512m } } }
+    deploy: { resources: { limits: { memory: 320m } } }
 
   loki:
     image: grafana/loki:3.7.11
+    logging: *logging
     command: -config.file=/etc/loki/loki.yaml
     volumes:
       - ./ops/loki/loki.yaml:/etc/loki/loki.yaml:ro
       - lokidata:/loki
+    environment: { GOMEMLIMIT: 210MiB }
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 384m } } }
+    deploy: { resources: { limits: { memory: 256m } } }
 
   tempo:
     image: grafana/tempo:2.10.10
+    logging: *logging
     command: -config.file=/etc/tempo/tempo.yaml
     volumes:
       - ./ops/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempodata:/var/tempo
+    environment: { GOMEMLIMIT: 270MiB }
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 512m } } }
+    deploy: { resources: { limits: { memory: 320m } } }
 
   grafana:
     image: grafana/grafana:13.3.2
+    logging: *logging
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
@@ -156,30 +192,59 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3300}
+      GOMEMLIMIT: 190MiB
+      # Alert email. All empty is fine: alerts still show under Alerting, nothing is sent.
+      GF_SMTP_ENABLED: ${SMTP_HOST:+true}
+      GF_SMTP_HOST: ${SMTP_HOST:-}
+      GF_SMTP_USER: ${SMTP_USER:-}
+      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:-alerts@localhost}
+      ALERT_EMAIL: ${ALERT_EMAIL:-alerts@localhost}
     volumes:
       - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     ports: ["127.0.0.1:3300:3000"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 256m } } }
+    deploy: { resources: { limits: { memory: 224m } } }
 
   # LLM traces, prompt versions and eval results (the agent sends to it from Day 2)
   phoenix:
     image: arizephoenix/phoenix:version-22.1.0
+    logging: *logging
     environment:
       PHOENIX_WORKING_DIR: /phoenix
+      PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: 14
     volumes: [phoenixdata:/phoenix]
     ports: ["127.0.0.1:6006:6006"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 512m } } }
+    deploy: { resources: { limits: { memory: 384m } } }
 
   uptime:
     image: louislam/uptime-kuma:2.5.13
+    logging: *logging
+    environment: { UPTIME_KUMA_DB_TYPE: sqlite } # skips the database-choice screen
     volumes: [uptimedata:/app/data]
     ports: ["127.0.0.1:3311:3001"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 192m } } }
+    deploy: { resources: { limits: { memory: 160m } } }
+
+  # One-shot: writes the status page and monitors into Kuma's SQLite file while Kuma is stopped.
+  # `make uptime-provision`. Root, because kuma.db belongs to Kuma's root user.
+  uptime-provision:
+    <<: *app
+    user: "0:0"
+    command: python -m voice_banking_agent.ops.uptime_provision /data/kuma.db
+    volumes: [uptimedata:/data]
+    environment:
+      UPTIME_URL_CALL_PAGE: ${UPTIME_URL_CALL_PAGE:-http://web:8200/}
+      UPTIME_URL_WEB_HEALTH: ${UPTIME_URL_WEB_HEALTH:-http://web:8200/healthz}
+      UPTIME_URL_COREBANK_HEALTH: ${UPTIME_URL_COREBANK_HEALTH:-http://corebank:8100/healthz}
+      UPTIME_URL_LIVEKIT: ${UPTIME_URL_LIVEKIT:-http://livekit:7880/}
+      UPTIME_URL_GRAFANA: ${UPTIME_URL_GRAFANA:-http://grafana:3000/api/health}
+    depends_on: !reset []
+    restart: "no"
+    profiles: [tools]
 
 networks:
   default:

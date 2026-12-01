@@ -1,0 +1,3 @@
+# Local LiveKit (compose.yaml): --dev supplies everything else; this adds only the metrics endpoint.
+prometheus:
+  port: 6789
