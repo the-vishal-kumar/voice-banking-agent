@@ -18,6 +18,8 @@ Either the LLM fell back from Groq to OpenAI at least once in 15 minutes, or a p
 3. Provider outage or timeouts.
 4. Deepgram has no quota header; check its console balance.
 
+Not counted: Groq refusing one reply because the model's tool call failed validation (an unknown tool or bad arguments). That is the model's mistake, not an outage, so it adds no error and no fallback; the agent logs `llm model error` instead (`{service="agent"} | json | msg="llm model error"`). That one reply is still served by OpenAI, and Groq is probed back. Many of these mean a prompt or tool problem, not a provider one.
+
 ## Fix
 - Calls keep working on the fallback, so this is not urgent unless OpenAI also errors.
 - Rate limit: wait, or lower traffic; check the provider console.

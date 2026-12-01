@@ -27,6 +27,7 @@ from livekit.agents import (
     JobContext,
     JobProcess,
     RunContext,
+    StopResponse,
     cli,
     function_tool,
 )
@@ -40,7 +41,7 @@ from pydantic import Field
 
 from voice_banking_agent import telemetry
 from voice_banking_agent.agent import metrics, pricing
-from voice_banking_agent.agent.auth import TOOLS_BY_STATE, Call, State
+from voice_banking_agent.agent.auth import Call
 from voice_banking_agent.agent.bank import Bank
 from voice_banking_agent.config import refuse_example_secrets
 
@@ -65,9 +66,10 @@ async def _speak(ctx: RunContext, tool: str, line_coro) -> None:
     """Run the call step and speak its line verbatim. Returning None means no LLM reply follows."""
     start = time.perf_counter()
     line = await line_coro
-    vaani: Vaani = ctx.session.current_agent
-    vaani.templates.add(line)
-    ctx.session.say(line)  # not awaited: awaiting playout inside a tool can deadlock the turn
+    if line:  # "" when this turn already ran a verify
+        vaani: Vaani = ctx.session.current_agent
+        vaani.templates.add(line)
+        ctx.session.say(line)  # not awaited: awaiting playout inside a tool can deadlock the turn
     telemetry.log(log, logging.INFO, "tool", tool=tool, duration_ms=round((time.perf_counter() - start) * 1000, 1))
 
 
@@ -95,17 +97,31 @@ async def request_human(ctx: RunContext[Call]) -> None:
     await _speak(ctx, "request_human", ctx.userdata.request_human())
 
 
-_TOOLS = {t.info.name: t for t in (verify_date_of_birth, get_balance, request_human)}
-
-
-def tools_for(state: State) -> list:
-    return [_TOOLS[name] for name in TOOLS_BY_STATE[state]]
+# Every tool is declared in every state: Call refuses an out-of-state call with a templated line. A tool missing
+# from the request made Groq refuse the whole reply when the model called it anyway, which looked like an outage.
+TOOLS = [verify_date_of_birth, get_balance, request_human]
 
 
 class Vaani(Agent):
     def __init__(self) -> None:
-        super().__init__(instructions=SYSTEM_PROMPT, tools=[])
+        super().__init__(instructions=SYSTEM_PROMPT, tools=TOOLS)
         self.templates: set[str] = set()  # lines spoken from templates, to tell template turns from LLM turns
+
+    async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        """A date of birth is checked in code, before the LLM sees the turn; the LLM answers everything else."""
+        line = await self.session.userdata.hear(new_message.text_content or "")
+        if line is None:
+            return
+        # The framework starts an LLM reply before this hook (preemptive generation) and leaves it parked on
+        # StopResponse: cancel it so the caller's date costs no LLM request.
+        # Known limit: private method of livekit-agents 1.9; if it goes away the request is only wasted, never spoken.
+        cancel = getattr(getattr(self.session, "_activity", None), "_cancel_preemptive_generation", None)
+        if cancel is not None:
+            cancel()
+        if line:
+            self.templates.add(line)
+            self.session.say(line)
+        raise StopResponse
 
     def llm_node(self, chat_ctx, tools, model_settings):
         stream = Agent.default.llm_node(self, chat_ctx, tools, model_settings)
@@ -127,7 +143,7 @@ async def drop_text_on_tool_turns(stream, adapter=None):
 
     Also one llm.request span per request, with counts and names only: never prompt, reply or tool arguments.
     """
-    # ponytail: holds a text reply until the stream ends, about 0.1-0.2 s on Groq.
+    # Known limit: holds a text reply until the stream ends, about 0.1-0.2 s on Groq.
     # Stream it by sentence instead if that delay ever matters.
     start = time.perf_counter()
     span = _tracer.start_span(
@@ -190,7 +206,7 @@ def _end_llm_span(span, provider, model, usage, tool_names, tool_turn, ttft, can
         "vba.cancelled": cancelled,
     }
     if ttft is not None:
-        attrs["vba.ttft_ms"] = round(ttft * 1000, 1)
+        attrs["vba.ttft_ms"] = round(ttft * 1000)
     if usage is not None:
         attrs |= {
             "llm.token_count.prompt": usage.prompt_tokens,
@@ -256,6 +272,10 @@ def _openai_llm(model: str, base_url: str | None, api_key: str) -> openai.LLM:
     @instance.on("error")
     def _on_error(ev) -> None:  # responses with a status are counted by the hook; this adds transport failures
         err = ev.error
+        if is_model_error(err):  # before the filter below: the plugin may wrap it in any APIError subtype
+            instance._model_error = True  # read by the adapter's availability handler
+            telemetry.log(log, logging.WARNING, "llm model error", provider=provider, kind="llm")
+            return
         if isinstance(err, APIStatusError) or not isinstance(err, APIConnectionError):
             return
         outcome = "timeout" if isinstance(err, APITimeoutError) else "other_error"
@@ -263,6 +283,13 @@ def _openai_llm(model: str, base_url: str | None, api_key: str) -> openai.LLM:
         telemetry.log(log, logging.WARNING, "provider error", provider=provider, kind="llm", outcome=outcome)
 
     return instance
+
+
+def is_model_error(err: BaseException) -> bool:
+    """Groq refuses, inside a 200 stream, a reply whose tool call fails validation (unknown tool, bad arguments).
+    The plugin reports it as a connection error; it says nothing about the provider's health."""
+    text = f"{err} {err.__cause__}".lower()
+    return "tool call validation failed" in text or "failed to call a function" in text
 
 
 def _build_llm() -> lk_llm.LLM:
@@ -276,6 +303,11 @@ def _build_llm() -> lk_llm.LLM:
 
     @adapter.on("llm_availability_changed")
     def _on_availability(ev) -> None:
+        if getattr(ev.llm, "_model_error", False):
+            # Known limit: the adapter still moves this one reply to the next LLM and probes the first back, but a
+            # bad tool call is the model's mistake, not an outage: no fallback count, no page.
+            ev.llm._model_error = ev.available
+            return
         if not ev.available:
             provider = metrics.provider_of(ev.llm.provider)
             metrics.llm_fallback.labels(metrics.capped(provider, ("groq", "openai"))).inc()
@@ -350,7 +382,7 @@ def record_turn(source: str, values: dict, counts: dict) -> None:
         if value is not None and value >= 0:
             metrics.turn[name].labels(source).observe(value)
             if name != "end_of_turn":
-                attrs[f"{name}_ms"] = round(value * 1000, 1)
+                attrs[f"{name}_ms"] = round(value * 1000)  # whole ms: TraceQL `> 1800` won't match a float
     metrics.turns.labels(source).inc()
     counts["turns"] += 1
     counts["llm_turns"] += source == "llm"
@@ -394,7 +426,8 @@ def finish_call(call: Call, started: float, counts: dict, span: trace.Span, sess
             return
         done = True
         outcome = call.outcome()
-        duration = time.monotonic() - started
+        # the caller leaving closes the session; the job itself ends only after LiveKit's departure timeout
+        duration = session_ref.get("ended", time.monotonic()) - started
         session = session_ref.get("session")
         rows = usage_rows(session.usage.model_usage) if session is not None else []
         stt_source = "usage"
@@ -509,11 +542,7 @@ async def entrypoint(ctx: JobContext) -> None:
         turn_handling={"turn_detection": "vad", "interruption": {"mode": "vad"}},
     )
     _watch_turns(session, vaani, counts)
-
-    async def on_state(state: State) -> None:
-        await vaani.update_tools(tools_for(state))
-
-    call.on_state_change = on_state  # every transition swaps the tool list (first gating layer)
+    session.on("close", lambda _ev: session_ref.setdefault("ended", time.monotonic()))
 
     line = await call.start(phone)
     session_ref["session"] = session

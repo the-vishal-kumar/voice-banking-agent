@@ -20,6 +20,13 @@ storage:
 ingester:
   max_block_duration: 5m # cut blocks often: less trace data held in memory
 
+# A 4 GB box serves a few readers: fewer parallel query jobs, less memory per query.
+querier:
+  max_concurrent_queries: 4
+query_frontend:
+  search: { concurrent_jobs: 50 }
+  metrics: { concurrent_jobs: 50 }
+
 compactor:
   compaction:
     block_retention: 336h # 14 days
@@ -37,11 +44,22 @@ metrics_generator:
   traces_storage:
     path: /var/tempo/generator/traces
   processor:
+    service_graphs:
+      max_items: 2000 # edges held while waiting for the other half of a call
+      workers: 2
     local_blocks:
       max_live_traces: 500 # memory cap for the generator's recent-traces store
+      max_live_traces_bytes: 50000000
+      concurrent_blocks: 2
+      complete_block_timeout: 15m
 
 overrides:
   defaults:
+    ingestion:
+      max_traces_per_user: 2000
+      burst_size_bytes: 5000000
+    global:
+      max_bytes_per_trace: 2000000 # a call is about 30 spans, a few KB
     metrics_generator:
       processors: [service-graphs, span-metrics, local-blocks]
 

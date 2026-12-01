@@ -352,7 +352,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Daily spend estimate",
-      "description": "",
+      "description": "Rolling 24 h spend per kind, evaluated at each point. Reads the same on any time range.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -373,9 +373,9 @@
             }
           ],
           "custom": {
-            "drawStyle": "bars",
+            "drawStyle": "line",
             "lineWidth": 1,
-            "fillOpacity": 70,
+            "fillOpacity": 40,
             "stacking": {
               "mode": "normal",
               "group": "A"
@@ -409,8 +409,7 @@
         "y": 5,
         "w": 12,
         "h": 8
-      },
-      "interval": "1d"
+      }
     },
     {
       "id": 4,

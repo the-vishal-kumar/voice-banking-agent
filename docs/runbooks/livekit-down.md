@@ -21,7 +21,7 @@ Check each side on its own, since the alert query merges them:
 
 ## Fix
 - `docker compose ps livekit alloy`
-- `docker compose restart livekit`, then `docker compose restart agent` (the agent shares livekit's network).
+- `docker compose restart livekit`, then `docker compose restart agent` (the agent shares livekit's network). Locally the agent also comes back by itself: it exits after about 16 failed reconnects (about 2.5 minutes) and its restart policy starts it inside the new LiveKit container's network. The restart just makes it immediate.
 - Both missing: `docker compose restart alloy`.
 - Production: check the nginx and certificate for `lk.` host (cert-expiry.md).
 

@@ -218,11 +218,16 @@ prometheus.scrape "agent" {
 }
 
 // lk_agents_worker_load carries a per-process label: dropped before it is stored.
+// lk_agents_child_process_count carries the container hostname as `nodename`: that label is dropped too.
 prometheus.relabel "agent" {
   rule {
     source_labels = ["__name__"]
     regex         = "lk_agents_worker_load"
     action        = "drop"
+  }
+  rule {
+    regex  = "nodename"
+    action = "labeldrop"
   }
   forward_to = [prometheus.remote_write.default.receiver]
 }

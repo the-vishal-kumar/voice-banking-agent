@@ -9,6 +9,7 @@ Three or more customers were locked out during calls in the last 15 minutes. Cus
 - Locks: `sum(increase(voice_auth_attempts_total{result="locked"}[15m]))`
 - Auth mix: `sum by (result) (increase(voice_auth_attempts_total[15m]))`
 - Success rate: `sum(increase(voice_auth_attempts_total{result="ok"}[1h])) / clamp_min(sum(increase(voice_auth_attempts_total{result=~"ok|mismatch|locked"}[1h])), 1)`
+- One call's attempts: `{service="agent", call_id="<id>"} | json | msg=~"date heard|verify"`. `date heard` says which parts of a date code found in each caller turn (never the words); `verify` with `outcome="repeat"` is the same date said again, which costs no attempt.
 - Calls: `{service="agent"} | json | msg="call ended"` (Calls dashboard, Recent calls), then open a `call_id`.
 
 ## Likely causes

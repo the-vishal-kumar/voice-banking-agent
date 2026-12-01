@@ -14,9 +14,9 @@ groups:
             relativeTimeRange: { from: 600, to: 0 }
             datasourceUid: prometheus
             model:
-              expr: "histogram_quantile(0.95, sum by (le) (rate(voice_turn_e2e_seconds_bucket[10m])))"
-              instant: false
-              range: true
+              expr: "histogram_quantile(0.95, sum by (le) (rate(voice_turn_e2e_seconds_bucket[10m]))) and on() (sum(increase(voice_turn_e2e_seconds_count[10m])) >= 5)"
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -32,13 +32,13 @@ groups:
             model:
               type: threshold
               expression: B
-              conditions: [{ evaluator: { type: gt, params: [2.5] } }]
+              conditions: [{ evaluator: { type: gt, params: [5] } }]
               refId: C
         noDataState: OK
         execErrState: Error
         for: 5m
         annotations:
-          summary: "Turn latency p95 is above 2.5 s for 5 minutes"
+          summary: "Turn latency p95 is above 5 s for 5 minutes, with at least 5 turns in the 10 minute window"
           runbook: turn-latency.md
           runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/turn-latency.md
           __dashboardUid__: vba-latency
@@ -55,8 +55,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "sum(rate(http_server_request_duration_seconds_count{job=~\"corebank|web\",http_response_status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(http_server_request_duration_seconds_count{job=~\"corebank|web\"}[5m])), 1e-9) and on() (sum(rate(http_server_request_duration_seconds_count{job=~\"corebank|web\"}[5m])) > 0.02)"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -95,8 +95,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "(sum by (provider) (increase(voice_llm_fallback_total[15m])) >= 1) or (sum by (provider) (increase(voice_provider_requests_total{outcome!=\"ok\"}[10m])) >= 3)"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -135,8 +135,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "sum(increase(voice_auth_attempts_total{result=\"locked\"}[15m]))"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -175,8 +175,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "min(probe_success{job=\"corebank-health\"})"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -215,8 +215,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -255,8 +255,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"}"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -295,8 +295,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "min(probe_success{job=\"livekit-signal\"} or up{job=\"livekit\"})"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A
@@ -335,8 +335,8 @@ groups:
             datasourceUid: prometheus
             model:
               expr: "min by (job) ((probe_ssl_earliest_cert_expiry - time()) / 86400)"
-              instant: false
-              range: true
+              instant: true
+              range: false
               intervalMs: 15000
               maxDataPoints: 43200
               refId: A

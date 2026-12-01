@@ -22,7 +22,7 @@ class Fault:
     timeout: bool = False  # hang for 30 s, as a dead upstream would
 
 
-# ponytail: in-process state, one uvicorn worker. Move to Redis if the API ever runs more than one process.
+# Known limit: in-process state, one uvicorn worker. Move to Redis if the API ever runs more than one process.
 _faults: dict[str, Fault] = {}
 
 

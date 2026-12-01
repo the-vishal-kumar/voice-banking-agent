@@ -943,7 +943,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "increase(node_vmstat_oom_kill[1h])",
+          "expr": "increase(node_vmstat_oom_kill{instance=\"host\"}[1h])",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

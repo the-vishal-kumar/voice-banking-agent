@@ -70,7 +70,7 @@ def _required_secret(name: str) -> str:
 
 SERVICE_TOKEN = _required_secret("CORE_BANK_TOKEN")
 ADMIN_TOKEN = _required_secret("ADMIN_TOKEN")
-# ponytail: per-process signing key, so a restart ends every session and callers verify again.
+# Known limit: per-process signing key, so a restart ends every session and callers verify again.
 # A shared secret is needed if this API ever runs as more than one process.
 _SESSION_KEY = secrets.token_bytes(32)
 

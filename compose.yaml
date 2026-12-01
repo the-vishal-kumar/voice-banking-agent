@@ -28,13 +28,15 @@ services:
       POSTGRES_USER: voice_banking_agent
       POSTGRES_DB: voice_banking_agent
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # the bank's data is a few MB: 32 MB of shared buffers (default 128) keeps Postgres well inside its limit
+    command: postgres -c shared_buffers=32MB
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: pg_isready -U voice_banking_agent -d voice_banking_agent
       interval: 5s
       retries: 20
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 320m } } }
+    deploy: { resources: { limits: { memory: 86m } } }
 
   # One-shot: rebuild Gyaan Bank's data. `make seed`
   seed:
@@ -63,7 +65,7 @@ services:
     healthcheck:
       test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz')"
       interval: 10s
-    deploy: { resources: { limits: { memory: 160m } } }
+    deploy: { resources: { limits: { memory: 102m } } }
 
   # --- voice: media server, the agent, and the call page --------------------------------------------------
   livekit:
@@ -73,11 +75,11 @@ services:
     command: --dev --config /etc/livekit.yaml --bind 0.0.0.0 --node-ip 127.0.0.1 --udp-port 7882
     environment: # the same key and secret the agent and web service read from .env; no built-in dev key
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET in .env}"
-      GOMEMLIMIT: 270MiB
+      GOMEMLIMIT: 68MiB
     volumes: [./ops/livekit/livekit.dev.yaml:/etc/livekit.yaml:ro]
     ports: ["127.0.0.1:7880:7880", "127.0.0.1:7881:7881", "127.0.0.1:7882:7882/udp"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 320m } } }
+    deploy: { resources: { limits: { memory: 88m } } }
 
   agent:
     <<: *app
@@ -91,7 +93,7 @@ services:
       CORE_BANK_URL: "http://corebank:8100"
       PROMETHEUS_MULTIPROC_DIR: /tmp/voice-banking-agent-metrics
     depends_on: { corebank: { condition: service_healthy }, livekit: { condition: service_started } }
-    deploy: { resources: { limits: { memory: 896m } } }
+    deploy: { resources: { limits: { memory: 1020m } } }
 
   web:
     <<: *app
@@ -100,7 +102,7 @@ services:
     healthcheck:
       test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8200/healthz')"
       interval: 10s
-    deploy: { resources: { limits: { memory: 96m } } }
+    deploy: { resources: { limits: { memory: 107m } } }
 
   # --- observability -----------------------------------------------------------------------------------
   # Alloy reads container logs through this proxy instead of holding the Docker socket: it allows only
@@ -115,7 +117,7 @@ services:
     volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
     networks: [dockersock] # only Alloy can reach it: container inspect shows other containers' env
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 32m } } }
+    deploy: { resources: { limits: { memory: 50m } } }
 
   # Alloy: receives OTLP traces and metrics from the services, reads every voice-banking-agent container's stdout,
   # and forwards to Tempo, Prometheus and Loki.
@@ -134,7 +136,7 @@ services:
     # Alloy has no env_file: every sys.env() name in config.alloy is listed here. Production values go in the
     # server .env. An empty LIVEKIT_METRICS_ADDR turns the LiveKit scrape off (rollback, see dev notes).
     environment:
-      GOMEMLIMIT: 240MiB
+      GOMEMLIMIT: 230MiB
       # Phoenix system API key for span delivery, created by `make phoenix-key`; empty until then
       PHOENIX_INGEST_API_KEY: ${PHOENIX_INGEST_API_KEY:-}
       AGENT_METRICS_ADDR: ${AGENT_METRICS_ADDR:-livekit:9464}
@@ -148,7 +150,7 @@ services:
     depends_on: [dockerproxy]
     networks: [default, dockersock]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 288m } } }
+    deploy: { resources: { limits: { memory: 284m } } }
 
   prometheus:
     image: prom/prometheus:v3.16.0
@@ -159,12 +161,14 @@ services:
       - --storage.tsdb.retention.size=1GB
       - --web.enable-remote-write-receiver
       - --enable-feature=exemplar-storage
+      - --query.max-concurrency=4 # default 20: a few readers on a 4 GB box
+      - --query.max-samples=10000000 # default 50M: one query cannot take the box's memory
     volumes:
       - ./ops/prometheus:/etc/prometheus:ro
       - promdata:/prometheus
     ports: ["127.0.0.1:9090:9090"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 320m } } }
+    deploy: { resources: { limits: { memory: 238m } } }
 
   loki:
     image: grafana/loki:3.7.11
@@ -175,7 +179,7 @@ services:
       - lokidata:/loki
     environment: { GOMEMLIMIT: 210MiB }
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 256m } } }
+    deploy: { resources: { limits: { memory: 288m } } }
 
   tempo:
     image: grafana/tempo:2.10.10
@@ -184,9 +188,9 @@ services:
     volumes:
       - ./ops/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempodata:/var/tempo
-    environment: { GOMEMLIMIT: 270MiB }
+    environment: { GOMEMLIMIT: 320MiB }
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 320m } } }
+    deploy: { resources: { limits: { memory: 401m } } }
 
   grafana:
     image: grafana/grafana:13.3.2
@@ -197,6 +201,13 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_LIVE_MAX_CONNECTIONS: 0 # no streaming panels: no websocket hub
+      # Each unused datasource plugin is a resident backend process (20-30 MB). Only Prometheus, Loki and Tempo
+      # are used; the explore/drilldown apps are not linked from any dashboard.
+      GF_PLUGINS_DISABLE_PLUGINS: cloudwatch,elasticsearch,stackdriver,influxdb,jaeger,mssql,mysql,opentsdb,zipkin,grafana-postgresql-datasource,grafana-pyroscope-datasource,grafana-advisor-app,grafana-exploretraces-app,grafana-lokiexplore-app,grafana-metricsdrilldown-app,grafana-pyroscope-app
       GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3300}
       GOMEMLIMIT: 190MiB
       # Alert email. All empty is fine: alerts still show under Alerting, nothing is sent.
@@ -212,7 +223,7 @@ services:
       - grafanadata:/var/lib/grafana
     ports: ["127.0.0.1:3300:3000"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 224m } } }
+    deploy: { resources: { limits: { memory: 422m } } }
 
   # LLM traces, prompt versions and eval results (the agent sends to it from Day 2)
   phoenix:
@@ -221,6 +232,9 @@ services:
     environment:
       PHOENIX_WORKING_DIR: /phoenix
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: 14
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      PHOENIX_DISABLE_AGENT_ASSISTANT: "true" # the built-in chat assistant is unused
+      MALLOC_ARENA_MAX: 2 # glibc: fewer per-thread arenas, less resident memory in a threaded Python server
       # sign-in required, set explicitly. Alloy uses its own ingest key (make phoenix-key), never the admin secret.
       PHOENIX_ENABLE_AUTH: "true"
       PHOENIX_SECRET: ${PHOENIX_SECRET:?set PHOENIX_SECRET in .env}
@@ -232,7 +246,7 @@ services:
       retries: 12
     ports: ["127.0.0.1:6006:6006"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 384m } } }
+    deploy: { resources: { limits: { memory: 525m } } }
 
   uptime:
     image: louislam/uptime-kuma:2.5.13
@@ -241,7 +255,7 @@ services:
     volumes: [uptimedata:/app/data]
     ports: ["127.0.0.1:3311:3001"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 160m } } }
+    deploy: { resources: { limits: { memory: 178m } } }
 
   # One-shot: creates Phoenix's ingest key for Alloy and writes it to stdout (`make phoenix-key` stores it in .env)
   phoenix-key:

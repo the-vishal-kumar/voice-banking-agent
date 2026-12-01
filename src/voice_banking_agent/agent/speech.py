@@ -26,6 +26,12 @@ LINES = {
     "dob_unclear": (
         "Sorry, I didn't catch that. Please say your date of birth, for example, the twelfth of April, nineteen ninety."
     ),
+    "dob_year": "Thank you. And the year you were born?",
+    "dob_partial": "Please tell me your full date of birth: the day, the month and the year.",
+    "still_locked": (
+        "For your security, phone banking is locked on your profile. I can connect you to a colleague who can help. "
+        "Would you like that?"
+    ),
     "balance_one": "The balance in your {kind} account ending {last4} is {amount}.",
     "balance_many": "You have {count} accounts. {sentences}",
     "need_verify": "I need to verify you first. Please tell me your date of birth.",

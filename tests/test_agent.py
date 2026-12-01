@@ -15,9 +15,9 @@ from voice_banking_agent import telemetry
 from voice_banking_agent.agent import bank as bank_mod
 from voice_banking_agent.agent import main as agent_main
 from voice_banking_agent.agent import metrics, pricing
-from voice_banking_agent.agent.auth import TOOLS_BY_STATE, Call, State
+from voice_banking_agent.agent.auth import Call, State
 from voice_banking_agent.agent.bank import BankError
-from voice_banking_agent.agent.main import drop_text_on_tool_turns, tools_for
+from voice_banking_agent.agent.main import TOOLS, drop_text_on_tool_turns
 from voice_banking_agent.agent.speech import LINES, balance_line, digits_in_words, rupees_in_words
 from voice_banking_agent.web.app import app
 
@@ -170,13 +170,14 @@ def test_mismatch_then_locked():
             {"verified": False, "locked": True, "attempts_left": 0},
         ]
     )
-    assert "two attempts left" in run(call.verify_dob("1991-01-01"))
+    # through hear(), the path a spoken date takes: the third wrong date is checked and locks, never a handoff
+    assert "two attempts left" in run(call.hear("the first of January, nineteen ninety one"))
     assert call.state is State.UNVERIFIED
-    assert "one attempt left" in run(call.verify_dob("1991-01-02"))
+    assert "one attempt left" in run(call.hear("2nd Jan 1991"))
     assert call.state is State.UNVERIFIED
-    assert run(call.verify_dob("1991-01-03")) == LINES["locked"]
+    assert run(call.hear("January 3 1991")) == LINES["locked"]
     assert call.state is State.LOCKED
-    assert [c[0] for c in stub.calls] == ["lookup", "verify", "verify", "verify"]
+    assert stub.calls[1:] == [("verify", 7, "1991-01-01"), ("verify", 7, "1991-01-02"), ("verify", 7, "1991-01-03")]
 
 
 @pytest.mark.parametrize("bad", ["next april", "1990-13-45", "2090-01-01", "1899-12-31", "", "12/04/1990", "1990-4-12"])
@@ -208,6 +209,7 @@ def test_bank_errors_keep_state(status):
     call, _ = started(verify=[BankError(status, "verify"), OK], accounts=[BankError(status, "accounts")])
     assert run(call.verify_dob("1990-04-12")) == LINES["bank_down"]
     assert call.state is State.UNVERIFIED
+    call.turn += 1  # the caller tries again
     run(call.verify_dob("1990-04-12"))
     assert call.state is State.VERIFIED
     assert run(call.balance()) == LINES["bank_down"]
@@ -232,17 +234,7 @@ def test_handoff_failure_keeps_state():
     assert call.state is State.UNVERIFIED
 
 
-def test_tools_by_state_table():
-    assert TOOLS_BY_STATE == {
-        State.UNKNOWN: [],
-        State.UNVERIFIED: ["verify_date_of_birth", "request_human"],
-        State.VERIFIED: ["get_balance", "request_human"],
-        State.LOCKED: ["request_human"],
-        State.HANDED_OFF: [],
-    }
-
-
-@pytest.mark.parametrize("state", [None, State.UNKNOWN, State.UNVERIFIED, State.LOCKED, State.HANDED_OFF])
+@pytest.mark.parametrize("state", [None, State.UNKNOWN, State.UNVERIFIED, State.HANDED_OFF])
 def test_balance_gate_makes_zero_requests(state):
     stub = Stub()
     call = Call(stub, "c")
@@ -307,9 +299,10 @@ def test_bank_client_requests_and_errors(monkeypatch):
     assert "x-customer-session" not in by_path["tickets"].headers
 
 
-def test_tools_for_matches_table():
-    for state, names in TOOLS_BY_STATE.items():
-        assert [t.info.name for t in tools_for(state)] == names
+def test_every_tool_declared_in_every_state():
+    # a tool left out of the request made Groq refuse the reply when the model called it: declare all, gate in code
+    assert [t.info.name for t in TOOLS] == ["verify_date_of_birth", "get_balance", "request_human"]
+    assert {t.info.name for t in agent_main.Vaani().tools} == {t.info.name for t in TOOLS}
 
 
 # --- web --------------------------------------------------------------------------------------------------
@@ -550,8 +543,12 @@ def test_u4_spans_carry_no_caller_content(spans, monkeypatch):
         allowed = ALLOWED["corebank" if s.name.startswith("corebank.") else s.name]
         assert set(s.attributes) <= allowed, s.name
         assert not any(DOB in str(v) or PHONE in str(v) for v in s.attributes.values()), s.name
+        for text in [s.status.description or "", *(f"{e.name} {dict(e.attributes or {})}" for e in s.events)]:
+            assert DOB not in text and PHONE not in text, s.name  # events and status, not only attributes
         assert s.parent is not None and s.parent.span_id == root.get_span_context().span_id, s.name
         assert s.context.trace_id == root.get_span_context().trace_id
+    turn = next(s for s in got if s.name == "voice.turn")
+    assert turn.attributes["e2e_ms"] == 900 and isinstance(turn.attributes["e2e_ms"], int)  # TraceQL `> 1800`
     llm_span = next(s for s in got if s.name == "llm.request")
     assert llm_span.attributes["vba.tool_names"] == "verify_date_of_birth"
     assert llm_span.attributes["llm.provider"] == "groq"
@@ -589,3 +586,114 @@ def test_root_span_has_no_parent_even_inside_another_span():
     with tracer.start_as_current_span("framework"):
         root = tracer.start_span("voice.call", context=trace.set_span_in_context(trace.INVALID_SPAN))
     assert root.parent is None
+
+
+# --- date of birth in code (no LLM) --------------------------------------------------------------------------
+
+MISS = {"verified": False, "locked": False, "attempts_left": 2}
+
+
+def test_hear_verifies_a_spoken_date_in_code():
+    call, stub = started(verify=[OK])
+    assert run(call.hear("the first of January, two thousand")) == LINES["verified"].format(first_name="Aarav")
+    assert stub.calls[1] == ("verify", 7, "2000-01-01")
+
+
+@pytest.mark.parametrize("text", ["can I check my balance", "I want to talk to someone", "my date of birth is", ""])
+def test_hear_without_a_date_leaves_it_to_the_llm(text):
+    call, stub = started(verify=[OK])
+    assert run(call.hear(text)) is None
+    assert [c[0] for c in stub.calls] == ["lookup"]
+
+
+def test_hear_partial_date_asks_for_the_rest_then_joins_the_turns():
+    call, stub = started(verify=[OK])
+    assert run(call.hear("the twelfth of April")) == LINES["dob_year"]
+    assert run(call.hear("nineteen ninety")) == LINES["verified"].format(first_name="Aarav")
+    assert stub.calls[1:] == [("verify", 7, "1990-04-12")]
+    call, stub = started(verify=[OK])
+    assert run(call.hear("nineteen ninety")) == LINES["dob_partial"]
+    assert [c[0] for c in stub.calls] == ["lookup"]
+
+
+def test_same_date_twice_is_one_attempt():
+    # one utterance split into two caller turns, or a repeat: the bank sees the date once
+    call, stub = started(verify=[MISS, OK])
+    first = run(call.hear("1st Jan 1991"))
+    assert "two attempts left" in first
+    assert run(call.hear("1st Jan 1991")) == first
+    assert [c[0] for c in stub.calls] == ["lookup", "verify"]
+
+
+def test_one_verify_per_caller_turn():
+    call, stub = started(verify=[MISS, OK])
+    call.turn += 1
+    assert "two attempts left" in run(call.verify_dob("1991-01-01"))
+    assert run(call.verify_dob("1990-04-12")) == ""  # a second date in the same turn waits
+    assert [c[0] for c in stub.calls] == ["lookup", "verify"]
+    call.turn += 1
+    assert run(call.verify_dob("1990-04-12")) == LINES["verified"].format(first_name="Aarav")
+
+
+def test_concurrent_verifies_in_one_turn_reach_the_bank_once():
+    call, stub = started(verify=[MISS])
+
+    async def both():
+        return await asyncio.gather(call.verify_dob("1991-01-01"), call.verify_dob("1991-01-02"))
+
+    run(both())
+    assert [c[0] for c in stub.calls] == ["lookup", "verify"]
+
+
+def test_locked_and_handed_off_tools_answer_without_the_bank():
+    call, stub = started(handoff=[{"ticket_no": "GBT-2612-000123"}])
+    call.state = State.LOCKED
+    assert run(call.hear("1st Jan 1991")) is None  # locked: no code path, the LLM offers a colleague
+    assert run(call.verify_dob("1991-01-01")) == LINES["still_locked"]
+    assert run(call.balance()) == LINES["still_locked"]
+    line = run(call.request_human())
+    assert call.state is State.HANDED_OFF
+    for again in (call.request_human(), call.verify_dob("1991-01-01"), call.balance()):
+        assert run(again) == line
+    assert [c[0] for c in stub.calls] == ["lookup", "handoff"]
+
+
+# --- a model's bad tool call is not a provider failure -------------------------------------------------------
+
+GROQ_REFUSAL = (
+    "Tool call validation failed: tool call validation failed: attempted to call tool 'verify_date_of_birth' "
+    "which was not in request.tools"
+)
+
+
+def _sample(counter, *labels):
+    return counter.labels(*labels)._value.get()
+
+
+def test_tool_validation_error_counts_no_failure_and_no_fallback(monkeypatch):
+    from livekit.agents import APIConnectionError, APIError
+    from livekit.agents.llm import LLMError
+    from livekit.agents.llm.fallback_adapter import AvailabilityChangedEvent
+
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    adapter = agent_main._build_llm()
+    groq = adapter._llm_instances[0]
+    err = APIConnectionError("Connection error.")
+    err.__cause__ = APIError(GROQ_REFUSAL)
+    assert agent_main.is_model_error(err)
+    before = (_sample(metrics.provider_requests, "groq", "llm", "other_error"), _sample(metrics.llm_fallback, "groq"))
+    groq.emit("error", LLMError(timestamp=0, label="groq", error=err, recoverable=False))
+    adapter.emit("llm_availability_changed", AvailabilityChangedEvent(llm=groq, available=False))
+    adapter.emit("llm_availability_changed", AvailabilityChangedEvent(llm=groq, available=True))
+    assert (
+        _sample(metrics.provider_requests, "groq", "llm", "other_error"),
+        _sample(metrics.llm_fallback, "groq"),
+    ) == before
+    # a real outage still counts
+    outage = APIConnectionError("Connection error.")
+    assert not agent_main.is_model_error(outage)
+    groq.emit("error", LLMError(timestamp=0, label="groq", error=outage, recoverable=False))
+    adapter.emit("llm_availability_changed", AvailabilityChangedEvent(llm=groq, available=False))
+    assert _sample(metrics.provider_requests, "groq", "llm", "other_error") == before[0] + 1
+    assert _sample(metrics.llm_fallback, "groq") == before[1] + 1
