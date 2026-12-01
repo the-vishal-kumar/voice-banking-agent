@@ -1,0 +1,197 @@
+# What a Vaani call costs, from 100 to 1,000,000 calls a month
+
+Prices checked on **1 Dec 2026** against each provider's own page where one exists (sources at the end). Dollars throughout, with rupees at **₹94 per $** (the rupee traded at 93.3–94.5 in November 2026). Every figure is list price before GST.
+
+**The short version.** A 3-minute call costs about **$0.06–0.075 (₹5.5–7)** at scale. That is about **2 cents (₹1.8–2.3) per minute**, phone line included. Text to speech is the largest item at about 55% of the bill. The phone line comes next at about 20%, then speech to text at 10–20%. The LLM is about 6% and the servers are under 5%. Decision 8 is right to aim at speech rather than tokens.
+
+## 1. What is measured and what is assumed
+
+Nothing below comes from billing data yet. Right now the demo runs on Deepgram's sign-up credit and Groq's free tier, so the cash cost is ₹0. The table says where each input comes from.
+
+| Input | Value used | Source |
+|---|---|---|
+| Speech-to-text audio format | 16-bit PCM, 16 kHz, mono (256 kbit/s) | **Read from the code**: the Deepgram plugin sends `linear16` |
+| Is speech to text gated by voice activity today? | **No.** Every caller audio frame is streamed to Deepgram. Silero VAD only decides when a turn ends and when the caller barges in | **Read from the code**: the framework's default `stt_node` streams the whole input to a streaming STT. VAD only wraps STT that can't stream |
+| Spoken template lengths | greeting 106 chars, verified 67, one-account balance ~156, handoff 169, wrong date of birth 118 | **Measured**: `len()` of each line in `speech.py` |
+| System prompt | 764 characters, 133 words, roughly 170 tokens. With two tool schemas and chat framing, about 400 tokens per request | Prompt length **measured**; token count **estimated**, not read from the usage field |
+| LLM reply cap | 200 tokens, reasoning effort `low` | **In the code** |
+| Turn latency | 1.2–1.7 s from the caller going quiet to Vaani speaking, on a laptop | **Measured** (docs/JOURNEY.md) |
+| Call length | 3 minutes | Assumed |
+| Caller speech, after voice gating | 1.4 min of the 3 (1.2 min of speech plus pre-roll and hang time) | Assumed |
+| Characters spoken back | 1,350 per call over 6 spoken turns: the greeting (no LLM), 3 template lines each chosen by one LLM call (verification, a fact such as balance or transactions, a confirmation or ticket), and 2 lines the model writes (a clarifying question or policy answer, and the close). So 4 of the 6 turns are templates, and 1 of the 6 needs no LLM at all. The transaction read-out or policy answer makes up most of the characters | Assumed. Today's balance-only call speaks about 410 |
+| LLM calls per call | 5 (3 routing calls before template lines + 2 written replies) | Assumed |
+| Tokens per LLM call | 2,500 input (a bigger prompt once all five intents and FAQ search are in, plus the conversation so far); 100 output, reasoning included | Assumed |
+| Busy hour | 12% of a day's calls | Assumed (a typical contact-centre profile) |
+| Capacity of an agent server | 15–20 concurrent calls per 4 dedicated vCPU | From LiveKit's guidance of 10–25 per 4 cores and 8 GB. **Not load-tested on this stack yet** |
+
+**What "template turn" means here.** In this code, the greeting is the only line spoken without any LLM call. The date-of-birth check, the balance and the handoff each take one LLM call to choose the tool. The tool then speaks a fixed template, and no second LLM pass writes the reply. So templates don't remove the routing call. On the balance path they remove the generation pass after each tool: 3 LLM calls instead of 5. They also keep every number out of the model's mouth.
+
+## 2. Unit prices (checked 1 Dec 2026)
+
+| Item | Price used | Where sources disagree |
+|---|---|---|
+| Speech to text, Deepgram Nova-3 streaming, English (`en-IN`) | **$0.0048/min** pay-as-you-go; $0.0042 on Growth | Deepgram's page shows this as a cut from $0.0077 (and $0.0065 on Growth). The plan's cost section still uses $0.0077 |
+| Speech to text, Nova-3 multilingual (Hindi/Hinglish) | $0.0058/min; $0.0050 on Growth | was $0.0092 |
+| Text to speech, Deepgram Aura-2 | **$0.030 per 1,000 characters**; $0.027 on Growth | none |
+| LLM, Groq `openai/gpt-oss-120b` | **$0.33 per million input tokens, $0.71 per million output**; cached input 50% off ($0.165) | Groq's model page says $0.33/$0.71. Price aggregators dated October 2026, and the plan, say $0.15/$0.60. This file uses Groq's own page. At $0.15/$0.60 the LLM line roughly halves, which hardly changes the total |
+| LLM, Groq `openai/gpt-oss-20b` | $0.17 in, $0.36 out | none |
+| LLM fallback, OpenAI `gpt-4.1-mini` | $0.40 in, $1.60 out | Used only when Groq refuses. Left out of the totals: at 2% of calls it adds under $0.0002 per call |
+| Phone, Plivo India | **₹0.38/min** inbound or outbound, 30-second pulse, audio streaming included, number ₹200/month | An older Plivo page shows ₹0.40/min with a 60-second pulse |
+| Phone, Exotel | quote only; streaming to a bot is a separate product | A generic Indian range of ₹0.50–1.50/min comes from a third party, not from Exotel |
+| Phone, Twilio India | no Indian inbound PSTN rate is published; outbound to an Indian mobile is $0.0496/min (about ₹4.7) | Indian numbers need KYC everywhere |
+| Servers, Vultr Delhi NCR | vc2-2c-4gb $20 · vc2-4c-8gb $40 · CPU-optimised 4c/8gb $80 · CPU-optimised 8c/16gb $160 · high-frequency 4c/16gb $96 · high-frequency 8c/32gb $192 | From Vultr's public plans API. Some aggregators list the 2c/4gb plan at $24 |
+| Bandwidth, Vultr | 2 TB free per account plus each plan's allowance (3–7 TB), pooled; then **$0.01/GB** egress; ingress free | none |
+| GPU, Vultr | no GPU plans in Delhi, Mumbai or Bangalore (L40S at $1,123/month elsewhere) | From the plans API |
+| GPU, E2E Networks (India) | L4 at about **$0.57/hour** (about $416/month) | Other sources put it at ₹49–70/hour |
+| Text to speech, Sarvam Bulbul (Indian provider) | ₹15–30 per 10,000 characters ($0.016–0.032 per 1,000) | Third-party figures only; not confirmed on Sarvam's own page |
+
+## 3. Cost of one call
+
+Two profiles for the same 3-minute call:
+
+- **A, as built:** speech to text is not gated, there is no audio cache, and prompt caching is not counted. Today's prompt is probably below the 128–1,024-token prefix Groq needs before caching applies.
+- **B, with decision 8:** voice-gated speech to text; 20% of characters served from an audio cache (this needs the templates split into fixed and variable sentences; see section 5); half the input tokens hitting the prompt cache.
+
+| Per call | A: as built | Arithmetic | B: with decision 8 | Arithmetic |
+|---|---|---|---|---|
+| Speech to text | $0.0144 | 3.0 min × $0.0048 | $0.0067 | 1.4 min × $0.0048 |
+| Text to speech | $0.0405 | 1,350 chars × $0.030/1k | $0.0324 | 1,080 chars × $0.030/1k |
+| LLM | $0.0045 | 5 × (2,500 × $0.33 + 100 × $0.71) / 1M | $0.0034 | input half at $0.165, half at $0.33 |
+| **Models, subtotal** | **$0.059 (₹5.6)** | | **$0.043 (₹4.0)** | |
+| Phone (Plivo) | $0.0131 | 3.25 billed min × ₹0.38 ÷ 94 (30-second pulses add about 0.25 min) | $0.0131 | |
+| **Per call before servers** | **$0.073 (₹6.8)** | | **$0.056 (₹5.2)** | |
+| Per minute | $0.024 (₹2.3) | | $0.019 (₹1.7) | |
+
+With Hindi or Hinglish on the multilingual model, speech to text rises to $0.0174 (A) or $0.0081 (B). That adds $0.001–0.003 per call.
+
+**Today's demo call** (date of birth, balance, one small-talk reply, about 1.5 minutes, about 410 characters, 3 LLM calls of about 600 tokens) works out to about $0.020, or ₹1.9, at list price, with no phone line.
+
+## 4. Monthly totals
+
+Concurrency is sized for the busy hour. Busy-hour load in erlangs = calls per month ÷ 30 × 12% × 3 min ÷ 60. Channels are taken from Erlang B at 1% blocking. Peak days, such as the first working day after salaries, can run 1.5× higher. Up to 100K calls the spare node below covers that. At 1M a peak day is about 300 erlangs, or about 320 channels, so it needs 2 more agent nodes ($320) or autoscaling.
+
+| Calls/month | Busy-hour load | Channels for 1% blocking |
+|---|---|---|
+| 100 | 0.02 erlang | 1–2 |
+| 10,000 | 2 erlangs | 7 |
+| 100,000 | 20 erlangs | 30 |
+| 1,000,000 | 200 erlangs | 221 |
+
+### Servers (Vultr Delhi NCR, sized for the peak)
+
+| Calls/month | Nodes | $/month |
+|---|---|---|
+| 100 | the current vc2-2c-4gb running everything | 20 |
+| 10,000 | one CPU-optimised 4c/8gb for LiveKit and the agent (dedicated vCPU, so a noisy neighbour can't stutter the audio) + one vc2-4c-8gb for Postgres, the core bank and observability | 120 |
+| 100,000 | 3 × CPU-optimised 4c/8gb for agents (2 needed for 30 channels, plus 1 spare) + 1 × 4c/8gb for LiveKit and the SIP bridge (audio-only rooms are light) + vc2-4c-8gb for Postgres + high-frequency 4c/16gb for observability | 456 |
+| 1,000,000 | 8 × CPU-optimised 8c/16gb for agents (about 35 each for 221 channels, plus 1 spare) + 2 × 8c/16gb for LiveKit/SIP + 2 × 4c/8gb for Postgres (primary and replica) + 2c/4gb for Redis (multi-node LiveKit) + 2 × high-frequency 8c/32gb for observability | 2,164 |
+
+At the 1M tier, scaling the agent nodes down at night would cut about 30–40% from the agent line. That isn't counted.
+
+### Totals
+
+| Calls/month | Speech to text | Text to speech | LLM | Phone | Servers | **Total A** | **Total B** | Per call B | Per minute B |
+|---|---|---|---|---|---|---|---|---|---|
+| 100 | 1 / 1 | 4 / 3 | 0 / 0 | 1 + 2 rent | 20 | **$29** | **$28** | $0.28 (₹26) | $0.093 |
+| 10,000 | 144 / 67 | 405 / 324 | 45 / 34 | 131 | 120 | **$845** | **$677** | $0.068 (₹6.4) | $0.023 |
+| 100,000 | 1,440 / 672 | 4,050 / 3,240 | 448 / 345 | 1,314 | 456 | **$7,708** | **$6,027** | $0.060 (₹5.7) | $0.020 |
+| 1,000,000 | 14,400 / 6,720 | 40,500 / 32,400 | 4,480 / 3,449 | 13,138 | 2,164 | **$74,682** | **$57,871** | $0.058 (₹5.4) | $0.019 |
+
+Cells show A / B in dollars. At 100 calls the server is 70% of the bill, about $0.20 per call. From 10,000 calls a month the per-call cost is set by the vendors, not the servers.
+
+### The other lines
+
+| Line | Per call | At 1M calls/month | Cost |
+|---|---|---|---|
+| Bandwidth out | As built over WebRTC: 5.8 MB of PCM to speech-to-text (3 min × 32 kB/s) + 0.9 MB of Opus to the caller ≈ **6.7 MB**. Over SIP, gated: 2.7 MB + 2.0 MB of G.711 ≈ **4.7 MB** | 4.7–6.7 TB | **$0**: the fleet's included transfer is about 100 TB. Even at the $0.01/GB overage rate it would be under $70. Uncompressed upload to speech-to-text is the largest stream, which is another reason to gate it |
+| Observability storage | Assumed about 75 KB raw (log lines, spans, LLM spans); `call_id` is metadata, not a label, so it adds no series | about 75 GB raw a month; with 14 days kept, about 35 GB raw, roughly 10 GB on disk compressed | fits the observability nodes' disks; the real cost is their RAM and CPU, already in the server line |
+| Database | Assumed about 5 KB per after-call record (disposition, intents, per-turn latencies; no audio) | about 5 GB/month of growth | in the Postgres node; nightly dumps to object storage cost a few dollars |
+| Phone numbers | | a handful of numbers at ₹200/month each | under $10 |
+
+### Limits that appear before the money does
+
+- **Deepgram concurrency.** Pay-as-you-go allows 150 streaming speech-to-text connections and Growth allows 225. The 1M tier needs 221 in the busy hour, and more on peak days. So the 1M tier means an enterprise contract or self-hosted speech to text, and list prices stop applying.
+- **Groq rate limit.** At 200 erlangs, about 333 LLM calls a minute × 2,500 tokens ≈ **830K tokens per minute**, against the developer plan's 250K. The 100K tier needs about 83K and fits. The 1M tier needs a higher tier or a second provider.
+- **This box.** The $20 server has never been load-tested, and the agent container is capped at 1 GB. "A handful of concurrent calls" is a guess until the load test runs.
+
+## 5. Levers and what each one is worth
+
+Figures are monthly savings at 1M calls, starting from profile A ($74.7K).
+
+| Lever | Status | Effect | At 1M/month |
+|---|---|---|---|
+| Template turns (facts spoken from code) | **built** | 3 LLM calls instead of 5 on the balance path. Already in profile A: without templates it would be about 8 calls a call, not 5 | avoids about +$2.7K, and keeps numbers out of the model |
+| Voice-gated speech to text, with pre-roll | planned | billed audio drops from 3.0 to 1.4 min a call; upload bandwidth halves | **−$7.7K** |
+| Audio cache for fixed sentences | planned | **0% today**: every happy-path line carries a first name or a number. About 20% once lines are split ("Namaste Aarav," + a cached "this is Vaani from Gyaan Bank…"), as long as the joins don't sound stitched | **−$8.1K** |
+| Provider prompt caching | automatic on Groq for gpt-oss, but probably not hitting yet | half price on the shared prefix. Needs a byte-identical prefix of at least 128–1,024 tokens. Per-state tool lists change the prefix, so it caches per state. Verify with `cached_tokens` from the usage field | **−$1.0K** |
+| Reply cap (200 tokens) | **built** | caps the worst case at 5 × 200 output tokens = $0.0007 a call. The typical call is already under it | protects against runaway replies, saves little |
+| Cancel on barge-in | framework default, not verified on this stack | sentences not yet sent to TTS, and LLM tokens not yet generated, aren't billed | small, not measured |
+| FAQ answer cache (text and audio) | planned | if 1 call in 4 asks a policy question and half of those hit: 0.125 LLM calls and about 40 characters saved per call | about −$1.2K |
+| Deepgram Growth plan | contract | speech to text −12.5%, text to speech −10% | about −$4.1K on B. Enterprise is negotiated and likely lower |
+| gpt-oss-20b instead of 120b | try, keep only if evals hold | about half the LLM line. It failed tool calls at the old 80-token cap and hasn't been retried at 200 | about −$1.7K |
+| Piper (CPU) instead of Aura-2 | planned (not in the code yet) | removes the largest line for an assumed 4 more agent nodes ($640). Plainer voice, fewer Indian voices | about **−$31K** |
+| Indian TTS (e.g. Sarvam Bulbul) | not tried | $0.016–0.032 per 1,000 characters, unconfirmed; helps with data residency | 0 to −$15K |
+| Autoscaling agent nodes overnight | not built | 30–40% of the agent line | about −$0.5K |
+
+Decision 8's planned items (gating, audio cache, prompt cache) together take A to B: **−$16.8K a month, −22%**. The FAQ cache and the Growth plan take it to about $52.5K, or ₹4.9 a call.
+
+### Self-hosted speech: where it breaks even
+
+Break-even calls per month = (GPU nodes × monthly price + engineering) ÷ API cost avoided per call. Nobody publishes a streams-per-GPU figure for this exact setup, so it stays a range until benchmarked. GPUs are an L4 at $416/month from an Indian provider (Vultr has no GPU in India). There are always at least 2, for redundancy. Engineering and ops time is assumed at $3,000/month (a quarter of an engineer).
+
+| | API cost avoided per call | Break-even, GPUs only | Break-even, with engineering | At 1M calls |
+|---|---|---|---|---|
+| **Text to speech on GPU** (an open neural voice) | $0.0324 | 2 × $416 ÷ $0.0324 ≈ **26K calls** | ($832 + $3,000) ÷ $0.0324 ≈ **118K calls** | 2–4 GPUs replace $32K a month. Clearly worth it once a voice passes listening tests in English and Hindi |
+| **Text to speech on CPU** (Piper) | $0.0324 | about 20K calls ($640 of extra CPU ÷ $0.0324) | about 110K calls (with the $3,000 of engineering) | the cost is voice quality, not money |
+| **Speech to text on GPU** (a streaming open model) | $0.0067 (gated) | 2 × $416 ÷ $0.0067 ≈ **124K calls** | ≈ **570K calls** | (221 ÷ S, rounded up, + 1) GPUs: 13 GPUs ($5.4K) at 20 streams per GPU, 5 ($2.1K) at 60, against $6.7K for the API. So it's marginal on price. Do it for data residency or for Indian-English and Hinglish accuracy, and only after a word-error-rate eval |
+
+The order is clear: self-host text to speech first, speech to text last. Ungated speech to text makes the STT case look twice as good as it is, so gate before comparing.
+
+### Region
+
+Delhi NCR keeps the media server close to Indian callers. But the hosted models (Deepgram, Groq, OpenAI) process audio and text outside India unless a contract says otherwise. For a demo that only costs latency. For a bank it is the residency problem in section 6. Vultr's Indian regions have CPUs but no GPUs, so self-hosted models in India mean an Indian GPU provider or a hyperscaler's Mumbai or Hyderabad region.
+
+## 6. What a real bank deployment adds
+
+| Item | Kind | Rough cost |
+|---|---|---|
+| **Data residency in India** (customer voice and transcripts stay in-country under the bank's policy and RBI's rules on data localisation and outsourcing) | changes the vendors | Models move to providers' Indian regions under contract, to an Indian provider, or to self-hosted GPUs. List prices stop applying either way. Budget the speech lines at ×1–1.3 until quotes come in |
+| **A second zone or region, active-active** | fixed | doubles the servers: +$2.2K/month at 1M, +$0.5K at 100K |
+| **Call recording** (with consent; 2 channels of Opus at 16 kbit/s ≈ 0.7 MB a call) | grows with retention | 1M calls is about 0.7 TB a month. After a year that is about 8.6 TB, or $50–170/month at an assumed $0.006–0.02 per GB-month. It grows by the same each year of retention, and the bank sets the retention period |
+| **Consent prompt** ("this call is recorded…") | per call | about 100 fixed characters, served from the audio cache: close to $0 |
+| **Toll-free number** | per minute | banks usually answer on a toll-free number, which costs more per minute than a local one and is quote-only. Ask for it before signing |
+| **On-call, 24×7** | fixed | about 5 people on rotation. At an assumed ₹30–50 lakh a year each, fully loaded, that is about $13–22K a month, often shared with other systems |
+| **Security and compliance** (VAPT, audits, a write-once audit trail, vendor due diligence under the RBI outsourcing rules) | fixed | assumed about $5K a month amortised |
+
+**Rough multiplier on profile B**, with about $18K a month of people (the midpoint) and $5K of compliance:
+
+| Calls/month | Raw B | With a bank's fixed costs | Multiplier | Per call |
+|---|---|---|---|---|
+| 10,000 | $677 | about $24K | **about 35×** | about ₹225 |
+| 100,000 | $6.0K | about $30K | **about 5×** | about ₹28 |
+| 1,000,000 | $57.9K | about $83K | **about 1.4–1.5×** | about ₹7.8 |
+
+At low volume the people cost is the whole cost. At 1M calls the vendors are, and the multiplier settles around 1.5×. Add ×1.1–1.3 if residency means paying more for the models.
+
+## 7. Numbers to remember
+
+> - **One 3-minute call ≈ ₹5.5–7 ($0.06–0.075), or about ₹2 a minute, phone line included.** Today's demo call is about ₹2 at list price and ₹0 in cash.
+> - **Where the money goes:** text to speech about 55%, phone line about 20%, speech to text 10–20%, LLM about 6%, servers under 5%.
+> - **The biggest levers are speech, not tokens.** Voice-gated speech to text saves 53% of that line. Caching fixed sentences saves about 20% of text to speech. Self-hosting text to speech removes the largest line, and on a GPU it breaks even at roughly 30K–120K calls a month.
+> - **1M calls a month ≈ $58K at list price.** Busy hour about 200 erlangs, 221 channels for 1% blocking, 8 agent nodes of 8 vCPU. Both Deepgram's and Groq's standard limits are exceeded there, so contracts replace list prices.
+> - **Templates speak the facts.** On the balance path only the greeting skips the LLM. Templates cut LLM calls from 5 to 3 and keep numbers out of the model.
+> - **A bank adds about 1.5× at scale**, and much more at low volume, where on-call people dominate.
+
+## Sources (checked 1 Dec 2026)
+
+- Deepgram pricing: <https://deepgram.com/pricing>
+- Groq models and prices: <https://console.groq.com/docs/models>; prompt caching: <https://console.groq.com/docs/prompt-caching>; older aggregator figure ($0.15/$0.60): <https://www.morphllm.com/groq-pricing>
+- OpenAI gpt-4.1-mini: <https://developers.openai.com/api/docs/models/gpt-4.1-mini>
+- Plivo India voice: <https://www.plivo.com/voice/pricing/in/>; older page: <https://devplivo.plivo.com/voice/pricing>
+- Twilio India voice: <https://www.twilio.com/en-us/voice/pricing/in>
+- Exotel billing model: <https://developer.exotel.com/docs/billing/pricing-model>; third-party Indian range: <https://www.enablex.io/insights/?p=4266>
+- Vultr plans and regions (public API): <https://api.vultr.com/v2/plans>, <https://api.vultr.com/v2/regions>; bandwidth overage: <https://docs.vultr.com/support/platform/billing/what-is-the-bandwidth-overage-rate>
+- E2E Networks GPU pricing: <https://www.e2enetworks.com/pricing.md>
+- LiveKit agent server sizing (10–25 jobs per 4 cores / 8 GB, as quoted in search results from this page; the page itself was not opened): <https://docs.livekit.io/deploy/custom/deployments/>
+- Sarvam Bulbul figures (third-party, unconfirmed; Sarvam's own rate card was not read): <https://invideo.io/blog/sarvam-bulbul-indian-tts/>, <https://www.activepieces.com/blog/sarvam-ai-api-pricing-per-token-rates-2026-guide>
+- Rupee rate: <https://hdfcsky.com/news/rupee-rises-27-paise-to-close-at-93-92-against-us-dollar>
