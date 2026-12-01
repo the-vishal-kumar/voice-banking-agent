@@ -36,4 +36,5 @@ services:
 networks:
   default:
     ipam:
-      config: [{ subnet: 172.30.0.0/24, gateway: 172.30.0.1 }]
+      # dynamic addresses come from .128-.254 only, so no container can take Alloy's .10 first
+      config: [{ subnet: 172.30.0.0/24, gateway: 172.30.0.1, ip_range: 172.30.0.128/25 }]

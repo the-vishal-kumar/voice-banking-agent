@@ -25,9 +25,9 @@ Either the LLM fell back from Groq to OpenAI at least once in 15 minutes, or a p
 - After a provider recovers, `docker compose restart agent` clears any stuck client state.
 
 ## Drill to reproduce
+A throwaway compose override gives only the agent an invalid Groq key (`environment` wins over `.env`; `--env-file` would not reach the agent). Nothing is copied from `.env`, so no secret is written anywhere:
 ```
-grep -v '^GROQ_API_KEY=' .env > "$TMPDIR/vba-scratch.env"
-echo 'GROQ_API_KEY=invalid' >> "$TMPDIR/vba-scratch.env"
-docker compose --env-file "$TMPDIR/vba-scratch.env" up -d agent
+printf 'services:\n  agent:\n    environment:\n      GROQ_API_KEY: invalid\n' > "$TMPDIR/vba-f4.yaml"
+docker compose -f compose.yaml -f "$TMPDIR/vba-f4.yaml" up -d agent
 ```
-Make one call. The call finishes on OpenAI, `voice_llm_fallback_total{provider="groq"}` goes above 0 and the alert fires. Never commit or print the scratch file. Restore with `rm "$TMPDIR/vba-scratch.env"; docker compose up -d agent`.
+Make one call. The call finishes on OpenAI, `voice_provider_requests_total{provider="groq",outcome="auth_error"}` and `voice_llm_fallback_total{provider="groq"}` go above 0, and the alert fires. Restore with `docker compose up -d agent`.

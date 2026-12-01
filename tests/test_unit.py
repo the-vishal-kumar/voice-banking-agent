@@ -125,3 +125,50 @@ def test_uptime_provision_twice_leaves_no_duplicates(tmp_path):
         c.execute("ALTER TABLE monitor DROP COLUMN timeout")
     with pytest.raises(SystemExit, match="'timeout'"):
         uptime_provision.provision(str(db_path), env)
+
+
+@pytest.mark.parametrize(
+    "url, ok",
+    [
+        ("http://phoenix:6006", True),
+        ("http://127.0.0.1:6006/", True),
+        ("http://localhost:6006", True),
+        ("https://phoenix:6006", False),
+        ("http://evil.example:6006", False),
+        ("http://phoenix:6007", False),
+        ("http://phoenix", False),
+        ("http://phoenix:6006/elsewhere", False),
+        ("http://phoenix@evil.example:6006", False),
+    ],
+)
+def test_phoenix_key_sends_the_admin_secret_only_to_phoenix(url, ok):
+    from voice_banking_agent.ops import phoenix_key
+
+    if ok:
+        assert phoenix_key.check_url(url).endswith(":6006")
+    else:
+        with pytest.raises(SystemExit):
+            phoenix_key.check_url(url)
+
+
+def test_phoenix_key_rotation_deletes_old_ingest_keys_first(monkeypatch, capsys):
+    from voice_banking_agent.ops import phoenix_key
+
+    calls = []
+
+    def fake(base, secret, query, variables=None):
+        calls.append((query.split("(")[0].split("{")[0].strip() or query.split()[1], variables))
+        if "systemApiKeys" in query:
+            return {"systemApiKeys": [{"id": "k1", "name": "alloy-ingest"}, {"id": "k2", "name": "other"}]}
+        if "deleteSystemApiKey" in query:
+            return {"deleteSystemApiKey": {}}
+        return {"createSystemApiKey": {"jwt": "a.b.c"}}
+
+    monkeypatch.setattr(phoenix_key, "_graphql", fake)
+    assert phoenix_key.rotate("http://phoenix:6006", "s") == "a.b.c"
+    deletes = [v["input"]["id"] for _, v in calls if v and "id" in v["input"]]
+    assert deletes == ["k1"]  # only our own key, never another
+    created = calls[-1][1]["input"]
+    assert created["name"] == "alloy-ingest" and created["expiresAt"]
+    log = json.loads(capsys.readouterr().err)
+    assert log["msg"] == "phoenix ingest key rotated" and "a.b.c" not in json.dumps(log)

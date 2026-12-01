@@ -16,7 +16,7 @@ Check each side on its own, since the alert query merges them:
 ## Likely causes
 1. The livekit container stopped or crashed.
 2. Probe down but scrape up: signalling port or TLS proxy problem.
-3. Scrape down but probe up: metrics port or Alloy scrape config (`LIVEKIT_METRICS_ADDR`).
+3. Scrape down but probe up: LiveKit itself is probably fine; the metrics path is not. In production that path is nginx's bridge on 172.30.0.1:6789 (`voice-banking-agent-metrics.conf`, needs `net.ipv4.ip_nonlocal_bind=1`), the ufw rule for 172.30.0.10, and Alloy's fixed address; locally `LIVEKIT_METRICS_ADDR`. To stop scraping instead, set `LIVEKIT_METRICS_ADDR=` empty and `docker compose up -d alloy`.
 4. Alloy is down, so both have no data.
 
 ## Fix

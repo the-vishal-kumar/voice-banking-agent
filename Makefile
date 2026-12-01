@@ -75,14 +75,15 @@ fault-traffic: ## drill: 30 core-bank lookups a minute for 5 minutes (pairs with
 		curl -s -o /dev/null -w '%{http_code} ' -X POST localhost:8100/v1/customers/lookup -H "Authorization: Bearer $$tok" \
 			-H 'content-type: application/json' -d '{"phone":"+910000000000"}'; sleep 2; done; echo
 
-phoenix-key: ## create Alloy's Phoenix ingest key once and store it in .env (never shown)
-	@if grep -q '^PHOENIX_INGEST_API_KEY=.' .env; then echo "PHOENIX_INGEST_API_KEY already set"; else \
+phoenix-key: ## Alloy's Phoenix ingest key, created once into .env, never shown (ROTATE=1 replaces it)
+	@if [ -z "$(ROTATE)" ] && grep -q '^PHOENIX_INGEST_API_KEY=.' .env; then echo "PHOENIX_INGEST_API_KEY already set"; else \
 		$(COMPOSE) build -q corebank || exit 1; \
-		key=$$($(COMPOSE) run --rm -T --no-deps phoenix-key 2>/dev/null | tail -n 1); \
+		key=$$($(COMPOSE) run --rm -T --no-deps phoenix-key 2> >(grep '^{' >&2) | tail -n 1); \
 		echo "$$key" | grep -Eqx '[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' \
 			|| { echo "phoenix-key: Phoenix returned no key"; exit 1; }; \
-		printf '\nPHOENIX_INGEST_API_KEY=%s\n' "$$key" >> .env && echo "PHOENIX_INGEST_API_KEY added to .env" \
-		&& $(COMPOSE) up -d alloy; fi
+		rest=$$(grep -v '^PHOENIX_INGEST_API_KEY=' .env); \
+		printf '%s\nPHOENIX_INGEST_API_KEY=%s\n' "$$rest" "$$key" > .env; \
+		echo "PHOENIX_INGEST_API_KEY stored in .env"; $(COMPOSE) up -d alloy; fi
 
 uptime-provision: ## status page and monitors written into Kuma's database (safe to re-run)
 	$(COMPOSE) up -d --wait uptime

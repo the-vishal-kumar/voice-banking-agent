@@ -226,6 +226,10 @@ services:
       PHOENIX_SECRET: ${PHOENIX_SECRET:?set PHOENIX_SECRET in .env}
       PHOENIX_ADMIN_SECRET: ${PHOENIX_ADMIN_SECRET:?set PHOENIX_ADMIN_SECRET in .env}
     volumes: [phoenixdata:/phoenix]
+    healthcheck: # so `make up` (--wait) and the ingest-key one-shot find it listening
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6006/healthz')"]
+      interval: 10s
+      retries: 12
     ports: ["127.0.0.1:6006:6006"]
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 384m } } }
