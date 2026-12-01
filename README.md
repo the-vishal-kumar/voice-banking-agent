@@ -6,7 +6,7 @@ Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's ca
 
 **Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
 
-**Status (1 Dec 2026):** the foundation is in: the seeded bank, the core-banking API and the full observability stack. The voice agent comes next. Progress is in [the build log](#build-log).
+**Status (1 Dec 2026):** the seeded bank, the core-banking API, the observability stack and the first voice use case are in: call from a browser, verify by date of birth, hear the balance. Card block, disputes, Hindi and the rest come next. Progress is in [the build log](#build-log).
 
 ## What's here
 
@@ -14,7 +14,7 @@ Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's ca
 caller (browser, WebRTC)
    │
    ▼
-LiveKit ──► agent: speech to text → LLM + tools → text to speech        (next)
+LiveKit ──► agent: speech to text → LLM + tools → text to speech
                         │
                         ▼  HTTPS + service token, customer-scoped
                core-banking API (FastAPI) ──► Postgres (seeded bank)
@@ -28,6 +28,8 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech      
 |---|---|
 | `src/voice_banking_agent/seed` | Builds the bank from a seed: 200 customers, ~43,000 transactions over 6 months, debit and credit cards, loans, tickets, and policy documents (fees, lost card, disputes, KYC, hours) |
 | `src/voice_banking_agent/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, then a session bound to that customer and call for everything else: accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
+| `src/voice_banking_agent/agent` | Vaani: the LiveKit agent, the identity state machine, the core-bank client, and the spoken templates (balances read in lakh and crore) |
+| `src/voice_banking_agent/web` | The call page and the token service (port 8200) |
 | `src/voice_banking_agent/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |
@@ -45,12 +47,37 @@ That builds the image, starts everything, and seeds the bank on first run. Then:
 
 | | |
 |---|---|
+| Call page | http://localhost:8200 |
 | Core-banking API docs | http://localhost:8100/docs |
 | Grafana (dashboard "voice-banking-agent: overview") | http://localhost:3300 (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`) |
 | Phoenix | http://localhost:6006 |
 | Uptime Kuma | http://localhost:3311 |
 
 Other commands: `make help`. Tests: `make test` (lint, then unit tests and API tests against a throwaway database).
+
+## Make a call
+
+Needs `DEEPGRAM_API_KEY`, `GROQ_API_KEY` and `OPENAI_API_KEY` in `.env` (OpenAI is only the fallback when Groq refuses).
+
+1. `make up`, then open http://localhost:8200 in Chrome or Firefox.
+2. Pick a caller (Aarav Sharma is the default), press **Call Gyaan Bank** and allow the microphone.
+3. Vaani greets you by first name and asks for your date of birth. Say it any way you like ("twelfth of April, nineteen ninety").
+4. Ask "what's my balance?". Vaani reads it in lakh and thousand, from a fixed template.
+
+What works today:
+- Greeting by caller ID (the phone number travels in the call token, set by the server).
+- Date-of-birth check against the core bank; a wrong answer says how many attempts are left, the third locks phone banking.
+- Balance for every account the caller holds, joint accounts included.
+- "Can I talk to a person?" at any point, even when locked: Vaani raises a handoff ticket and reads its reference.
+- Anything else gets a short answer saying what Vaani can help with today.
+
+Try **Ananya Reddy** for the locked path (say "yes" to the offer of a colleague). If you lock someone else on purpose, `make seed` resets the bank. Don't lock Aarav: the voice test calls as him.
+
+Voice test (uses a little Deepgram, Groq and OpenAI credit): `make e2e`. It calls as Aarav, says the date of birth and asks for the balance by synthesised voice, and checks what it hears against the core bank.
+
+If audio doesn't flow from the agent container on your machine, run the agent on the host instead: stop the container (`docker compose stop agent`) and run `make agent`.
+
+Optional settings in `.env`: `GROQ_MODEL` (default `openai/gpt-oss-120b`), `OPENAI_MODEL` (default `gpt-4.1-mini`), `TTS_VOICE` (default `aura-2-pandora-en`).
 
 ## Demo callers
 
@@ -84,4 +111,4 @@ Any fault: `PUT /admin/faults` with `{"target": "cards", "error_rate": 0.3}` (or
 
 ## Build log
 
-- **Day 1:** seeded bank, core-banking API, observability stack, dashboard, tests, CI.
+- **Day 1:** seeded bank, core-banking API, observability stack, dashboard, tests, CI. Then the first voice call: browser to Vaani, date-of-birth check, balance in lakh and crore, handoff, per-turn latency metrics, and an end-to-end voice test.
