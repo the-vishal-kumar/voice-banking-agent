@@ -3,7 +3,7 @@
 Status: accepted, 1 Dec 2026
 
 ## Context
-The project runs at zero new cost: free tiers, self-hosted software, and accounts that already exist (the server, the domain, an OpenAI key used only as a fallback). It shares one small CPU server with other sites.
+The project runs at zero new cost: free tiers, self-hosted software, and accounts that already exist (the server, the domain, an OpenAI key used only as a fallback). It runs on one small CPU server.
 
 ## Options
 - **Everything self-hosted** (Whisper, an open LLM, Piper). Free and private, but on a shared CPU each turn takes seconds, not hundreds of milliseconds.

@@ -3,7 +3,7 @@
 Status: accepted, 1 Dec 2026
 
 ## Context
-The system has to be debuggable from its telemetry alone: one slow or wrong call should be traceable from a dashboard to its logs and its trace. It must be self-hosted, free, and fit next to other sites on one server.
+The system has to be debuggable from its telemetry alone: one slow or wrong call should be traceable from a dashboard to its logs and its trace. It must be self-hosted, free, and fit on one small server alongside the app.
 
 ## Decision
 - **OpenTelemetry** in the services for traces and metrics; JSON logs on stdout.

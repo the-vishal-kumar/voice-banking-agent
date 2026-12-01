@@ -58,7 +58,7 @@ discovery.docker "containers" {
 discovery.relabel "containers" {
   targets = []
 
-  // only this project's containers (vaani in production, vaani-dev locally), never other sites on the box
+  // only this project's containers (vaani in production, vaani-dev locally), never anything else on the box
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
     regex         = "vaani(-.+)?"
