@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel
 
@@ -16,7 +17,29 @@ from voice_banking_agent.seed.generate import DEMO_CALLERS
 
 telemetry.setup("web")
 log = logging.getLogger("web")
+
+
+def _required(name: str, min_len: int) -> str:
+    """Fail closed: no built-in fallback key, and a short secret stops the service at boot."""
+    value = os.environ.get(name, "")
+    if len(value) < min_len:
+        raise RuntimeError(f"{name} must be set to at least {min_len} characters")
+    return value
+
+
+LIVEKIT_API_KEY = _required("LIVEKIT_API_KEY", 3)
+LIVEKIT_API_SECRET = _required("LIVEKIT_API_SECRET", 32)
+LIVEKIT_PUBLIC_URL = os.environ.get("LIVEKIT_PUBLIC_URL", "ws://localhost:7880")
+# Everything the page loads is same-origin; the only other host it talks to is the LiveKit server
+# (signalling over ws/wss, plus an http(s) check the client makes when a connection fails).
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self' blob:; "
+    f"connect-src 'self' {LIVEKIT_PUBLIC_URL} {LIVEKIT_PUBLIC_URL.replace('ws', 'http', 1)}; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
 app = FastAPI(title="Gyaan Bank call page")
+app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
 
 INDEX = Path(__file__).with_name("index.html")
 PHONE_TO_NAME = {phone: name for name, phone, *_ in DEMO_CALLERS}
@@ -28,7 +51,7 @@ class TokenRequest(BaseModel):
 
 @app.get("/")
 def index():
-    return FileResponse(INDEX, media_type="text/html")
+    return FileResponse(INDEX, media_type="text/html", headers={"Content-Security-Policy": CSP})
 
 
 @app.get("/callers")
@@ -44,7 +67,7 @@ def token(req: TokenRequest):
     suffix = secrets.token_hex(6)
     room = f"call-{suffix}"
     jwt = (
-        api.AccessToken(os.environ.get("LIVEKIT_API_KEY", "devkey"), os.environ.get("LIVEKIT_API_SECRET", "secret"))
+        api.AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
         .with_identity(f"caller-{suffix}")
         .with_name(name)
         .with_attributes({"phone": req.phone})
@@ -54,7 +77,7 @@ def token(req: TokenRequest):
     )
     telemetry.call_id.set(room)
     telemetry.log(log, logging.INFO, "token issued", caller=name, phone=req.phone)
-    return {"url": os.environ.get("LIVEKIT_PUBLIC_URL", "ws://localhost:7880"), "token": jwt, "room": room}
+    return {"url": LIVEKIT_PUBLIC_URL, "token": jwt, "room": room}
 
 
 @app.get("/healthz")

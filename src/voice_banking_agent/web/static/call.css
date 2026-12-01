@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; }
+body { font: 16px/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; margin: 0; }
+main { max-width: 26rem; margin: 3rem auto; padding: 0 1rem; }
+label, select, button { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+label { margin-bottom: .25rem; }
+select, button { padding: .6rem; margin-bottom: 1rem; }
+button { background: ButtonFace; color: ButtonText; border: 1px solid GrayText; border-radius: .4rem; cursor: pointer; }
+button:focus-visible, select:focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+#status { min-height: 1.5em; }

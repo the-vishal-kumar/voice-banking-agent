@@ -102,35 +102,44 @@ class Vaani(Agent):
         super().__init__(instructions=SYSTEM_PROMPT, tools=[])
         self.templates: set[str] = set()  # lines spoken from templates, to tell template turns from LLM turns
 
-    async def llm_node(self, chat_ctx, tools, model_settings):
-        """Drop any text the model writes alongside a tool call: the tool speaks the one approved line."""
-        # ponytail: holds a text reply (capped at 80 tokens) until the stream ends, about 0.1-0.2 s on Groq.
-        # Stream it by sentence instead if that delay ever matters.
-        held, tool_turn = [], False
-        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
-            delta = chunk.delta if isinstance(chunk, lk_llm.ChatChunk) else None
-            if delta is not None and delta.tool_calls:
-                tool_turn = True
-                yield chunk.model_copy(update={"delta": delta.model_copy(update={"content": None})})
-            elif isinstance(chunk, str) or (delta is not None and delta.content):
-                held.append(chunk)
-            else:
-                yield chunk  # usage and other metadata
-        telemetry.log(log, logging.INFO, "llm reply", tool_call=tool_turn, text_chunks=len(held))
-        if not tool_turn:
-            for chunk in held:
-                yield chunk
+    def llm_node(self, chat_ctx, tools, model_settings):
+        return drop_text_on_tool_turns(Agent.default.llm_node(self, chat_ctx, tools, model_settings))
+
+
+async def drop_text_on_tool_turns(stream):
+    """Drop any text the model writes alongside a tool call: the tool speaks the one approved line."""
+    # ponytail: holds a text reply until the stream ends, about 0.1-0.2 s on Groq.
+    # Stream it by sentence instead if that delay ever matters.
+    held, tool_turn = [], False
+    async for chunk in stream:
+        delta = chunk.delta if isinstance(chunk, lk_llm.ChatChunk) else None
+        if delta is not None and delta.tool_calls:
+            tool_turn = True
+            yield chunk.model_copy(update={"delta": delta.model_copy(update={"content": None})})
+        elif isinstance(chunk, str) or (delta is not None and delta.content):
+            held.append(chunk)
+        else:
+            yield chunk  # usage and other metadata
+    empty = not tool_turn and not held  # the caller hears nothing: worth a warning
+    telemetry.log(
+        log, logging.WARNING if empty else logging.INFO, "llm reply", tool_call=tool_turn, text_chunks=len(held)
+    )
+    if not tool_turn:
+        for chunk in held:
+            yield chunk
 
 
 def _build_llm() -> lk_llm.LLM:
     model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+    reasoning = model.startswith("openai/gpt-oss")
     groq = openai.LLM(
         model=model,
         base_url="https://api.groq.com/openai/v1",
         api_key=os.environ.get("GROQ_API_KEY", ""),
-        max_completion_tokens=80,
-        # a reasoning model spends the 80-token cap thinking unless told to keep it short
-        reasoning_effort="low" if model.startswith("openai/gpt-oss") else NOT_GIVEN,
+        # A reasoning model's thinking counts against the cap: at 80 it sometimes ran out before the tool call
+        # (2 in 10 balance turns). 200 with low effort never did in our runs; replies stay short by prompt.
+        max_completion_tokens=200 if reasoning else 80,
+        reasoning_effort="low" if reasoning else NOT_GIVEN,
     )
     fallback = openai.LLM(
         model=os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
@@ -205,6 +214,7 @@ async def entrypoint(ctx: JobContext) -> None:
     set_tracer_provider(TracerProvider())
     call_id = ctx.room.name
     telemetry.call_id.set(call_id)
+    telemetry.process_call_id = call_id  # one job per process
 
     await ctx.connect()
     participant = await ctx.wait_for_participant()
@@ -237,7 +247,7 @@ async def entrypoint(ctx: JobContext) -> None:
     handle = session.say(line)
     if call.ended:
         await handle.wait_for_playout()
-        ctx.shutdown("unknown caller")
+        ctx.shutdown("no profile or bank down: call ended after the line")
 
 
 def run() -> None:

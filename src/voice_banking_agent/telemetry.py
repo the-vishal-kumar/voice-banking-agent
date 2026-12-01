@@ -23,6 +23,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 call_id: contextvars.ContextVar[str] = contextvars.ContextVar("call_id", default="")
+# For processes that serve exactly one call (each voice agent job): lines from threads and tasks that didn't
+# inherit the context var (the media library's own logs) still carry the call id.
+process_call_id = ""
 
 # Account numbers and phone numbers are long digit runs; card numbers never exist in full here.
 # Keep the last 4 digits so a support engineer can still match a log line to a customer.
@@ -44,7 +47,7 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname.lower(),
             "logger": record.name,
             "msg": mask(record.getMessage()),
-            "call_id": call_id.get(),
+            "call_id": call_id.get() or process_call_id,
             "trace_id": format(span.trace_id, "032x") if span.is_valid else "",
             "span_id": format(span.span_id, "016x") if span.is_valid else "",
         }

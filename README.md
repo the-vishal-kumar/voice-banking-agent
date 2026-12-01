@@ -57,7 +57,7 @@ Other commands: `make help`. Tests: `make test` (lint, then unit tests and API t
 
 ## Make a call
 
-Needs `DEEPGRAM_API_KEY`, `GROQ_API_KEY` and `OPENAI_API_KEY` in `.env` (OpenAI is only the fallback when Groq refuses).
+Needs `DEEPGRAM_API_KEY`, `GROQ_API_KEY` and `OPENAI_API_KEY` in `.env` (OpenAI is only the fallback when Groq refuses). It also needs `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` (32+ characters): a new `.env` gets local values from `.env.example`; an older `.env` needs those two lines copied in. The call page and LiveKit refuse to start without them.
 
 1. `make up`, then open http://localhost:8200 in Chrome or Firefox.
 2. Pick a caller (Aarav Sharma is the default), press **Call Gyaan Bank** and allow the microphone.

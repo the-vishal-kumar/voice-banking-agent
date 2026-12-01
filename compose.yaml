@@ -10,8 +10,6 @@ x-app: &app
     OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
     OTEL_SEMCONV_STABILITY_OPT_IN: http
     ENV: ${ENV:-dev}
-    LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-    LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
   restart: unless-stopped
   depends_on:
     db: { condition: service_healthy }
@@ -64,6 +62,8 @@ services:
   livekit:
     image: livekit/livekit-server:v1.13.11
     command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --udp-port 7882
+    environment: # the same key and secret the agent and web service read from .env; no built-in dev key
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET in .env}"
     ports: ["127.0.0.1:7880:7880", "127.0.0.1:7881:7881", "127.0.0.1:7882:7882/udp"]
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 256m } } }

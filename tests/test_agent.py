@@ -1,5 +1,8 @@
 import asyncio
+import os
 import re
+import subprocess
+import sys
 from decimal import Decimal
 
 import pytest
@@ -8,7 +11,7 @@ from livekit import api
 
 from voice_banking_agent.agent.auth import TOOLS_BY_STATE, Call, State
 from voice_banking_agent.agent.bank import BankError
-from voice_banking_agent.agent.main import tools_for
+from voice_banking_agent.agent.main import drop_text_on_tool_turns, tools_for
 from voice_banking_agent.agent.speech import LINES, balance_line, digits_in_words, rupees_in_words
 from voice_banking_agent.web.app import app
 
@@ -325,8 +328,42 @@ def test_token_for_aarav_carries_phone_and_room_grant():
     assert r.status_code == 200
     body = r.json()
     assert re.fullmatch(r"call-[0-9a-f]{12}", body["room"])
-    claims = api.TokenVerifier("devkey", "secret").verify(body["token"])
+    claims = api.TokenVerifier(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"]).verify(body["token"])
     assert claims.attributes["phone"] == AARAV
     assert claims.identity == "caller-" + body["room"].removeprefix("call-")
     assert claims.video.room_join is True
     assert claims.video.room == body["room"]
+
+
+def test_web_refuses_to_start_without_a_long_livekit_secret():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVEKIT_")}
+    env |= {"LIVEKIT_API_KEY": "k3y", "LIVEKIT_API_SECRET": "short"}
+    r = subprocess.run([sys.executable, "-c", "import voice_banking_agent.web.app"], env=env, capture_output=True)  # noqa: S603
+    assert r.returncode != 0 and b"LIVEKIT_API_SECRET" in r.stderr
+
+
+def test_call_page_is_same_origin_only():
+    r = TestClient(app).get("/")
+    csp = r.headers["content-security-policy"]
+    assert "script-src 'self';" in csp and "cdn" not in r.text
+    assert TestClient(app).get("/static/livekit-client.umd.js").status_code == 200
+
+
+def test_text_next_to_a_tool_call_is_never_spoken():
+    from livekit.agents import llm
+
+    def chunk(content=None, call=False):
+        calls = [llm.FunctionToolCall(name="get_balance", arguments="{}", call_id="c1")] if call else []
+        return llm.ChatChunk(id="x", delta=llm.ChoiceDelta(role="assistant", content=content, tool_calls=calls))
+
+    async def run(chunks):
+        async def stream():
+            for c in chunks:
+                yield c
+
+        return [c async for c in drop_text_on_tool_turns(stream())]
+
+    out = asyncio.run(run([chunk("Sure, "), "let me check.", chunk(call=True)]))
+    assert len(out) == 1 and out[0].delta.tool_calls and not out[0].delta.content
+    out = asyncio.run(run([chunk("I can help with "), "your balance."]))
+    assert [c if isinstance(c, str) else c.delta.content for c in out] == ["I can help with ", "your balance."]

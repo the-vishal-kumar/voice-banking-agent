@@ -2,9 +2,6 @@
 SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
-# Host-run agent and e2e test: the same local LiveKit dev credentials compose uses
-export LIVEKIT_API_KEY ?= devkey
-export LIVEKIT_API_SECRET ?= secret
 
 .PHONY: help env up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert
 
