@@ -19,7 +19,8 @@ check-secrets: env ## production only: refuse the example secrets from .env.exam
 	done
 
 up: env check-secrets ## build and start everything, then seed the bank if it's empty
-	$(COMPOSE) up -d --build --wait
+	$(COMPOSE) build corebank # one build: corebank, agent, web and seed share this image; parallel builds race on its tag
+	$(COMPOSE) up -d --wait
 	@$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -tAc "SELECT to_regclass('customers')" | grep -q customers \
 		|| $(MAKE) seed
 	@echo "call page  http://localhost:8200"
