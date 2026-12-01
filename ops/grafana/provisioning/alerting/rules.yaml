@@ -32,13 +32,13 @@ groups:
             model:
               type: threshold
               expression: B
-              conditions: [{ evaluator: { type: gt, params: [5] } }]
+              conditions: [{ evaluator: { type: gt, params: [4.5] } }]
               refId: C
         noDataState: OK
         execErrState: Error
         for: 5m
         annotations:
-          summary: "Turn latency p95 is above 5 s for 5 minutes, with at least 5 turns in the 10 minute window"
+          summary: "Turn latency p95 is above 4.5 s for 5 minutes, with at least 5 turns in the 10 minute window"
           runbook: turn-latency.md
           runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/turn-latency.md
           __dashboardUid__: vba-latency

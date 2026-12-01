@@ -635,6 +635,26 @@ def test_one_verify_per_caller_turn():
     assert run(call.verify_dob("1990-04-12")) == LINES["verified"].format(first_name="Aarav")
 
 
+def test_same_date_in_flight_across_turns_reaches_the_bank_once():
+    call, stub = started(verify=[MISS])
+    quick = stub.verify
+
+    async def slow_verify(customer_id, dob):
+        await asyncio.sleep(0.05)  # still at the bank when the next turn arrives
+        return await quick(customer_id, dob)
+
+    stub.verify = slow_verify
+
+    async def two_turns():
+        first = asyncio.create_task(call.verify_dob("1991-01-01"))
+        await asyncio.sleep(0)
+        call.turn += 1  # the next caller turn arrives while the first check is at the bank
+        return await asyncio.gather(first, call.verify_dob("1991-01-01"))
+
+    run(two_turns())
+    assert [c[0] for c in stub.calls] == ["lookup", "verify"]
+
+
 def test_concurrent_verifies_in_one_turn_reach_the_bank_once():
     call, stub = started(verify=[MISS])
 
@@ -690,6 +710,8 @@ def test_tool_validation_error_counts_no_failure_and_no_fallback(monkeypatch):
         _sample(metrics.provider_requests, "groq", "llm", "other_error"),
         _sample(metrics.llm_fallback, "groq"),
     ) == before
+    # a model error with no availability event after it must not hide the next real outage
+    groq.emit("error", LLMError(timestamp=0, label="groq", error=err, recoverable=False))
     # a real outage still counts
     outage = APIConnectionError("Connection error.")
     assert not agent_main.is_model_error(outage)
@@ -697,3 +719,36 @@ def test_tool_validation_error_counts_no_failure_and_no_fallback(monkeypatch):
     adapter.emit("llm_availability_changed", AvailabilityChangedEvent(llm=groq, available=False))
     assert _sample(metrics.provider_requests, "groq", "llm", "other_error") == before[0] + 1
     assert _sample(metrics.llm_fallback, "groq") == before[1] + 1
+
+
+def test_half_a_date_waits_for_the_rest_while_the_caller_speaks(monkeypatch):
+    from livekit.agents import StopResponse
+
+    said = []
+
+    class Session:
+        user_state = "speaking"
+        _activity = None
+
+        def say(self, line):
+            said.append(line)
+
+    session = Session()
+    monkeypatch.setattr(agent_main.Vaani, "session", property(lambda self: session))
+    vaani = agent_main.Vaani()
+    msg = type("Msg", (), {"text_content": "the twelfth of April"})()
+    session.userdata, stub = started(verify=[OK])
+    with pytest.raises(StopResponse):
+        run(vaani.on_user_turn_completed(None, msg))
+    assert said == []  # still speaking: the next turn carries the year
+    msg.text_content = "nineteen ninety"
+    session.user_state = "listening"
+    with pytest.raises(StopResponse):
+        run(vaani.on_user_turn_completed(None, msg))
+    assert said == [LINES["verified"].format(first_name="Aarav")]
+    assert stub.calls[1:] == [("verify", 7, "1990-04-12")]
+    session.userdata, _ = started(verify=[OK])  # a pause, then nothing more: ask for the year
+    msg.text_content = "the twelfth of April"
+    with pytest.raises(StopResponse):
+        run(vaani.on_user_turn_completed(None, msg))
+    assert said[-1] == LINES["dob_year"]

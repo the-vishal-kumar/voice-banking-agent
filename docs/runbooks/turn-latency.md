@@ -3,9 +3,9 @@
 Alert `vba-turn-latency` (warning). Dashboard: [Voice latency, panel 5](http://localhost:3300/d/vba-latency?viewPanel=5).
 
 ## What it means
-The 95th percentile of end-to-end turn time (caller stops speaking to first audio back) is above **5 s**, over a 10 minute window, for 5 minutes, and at least 5 turns finished in that window. Fewer turns, or none, is not an alert (a single slow call at low volume does not page).
+The 95th percentile of end-to-end turn time (caller stops speaking to first audio back) is above **4.5 s**, over a 10 minute window, for 5 minutes, and at least 5 turns finished in that window. Fewer turns, or none, is not an alert (a single slow call at low volume does not page).
 
-The **target** is p95 under 1.8 s, and the Latency dashboard draws that line (red). The alert does not use it: measured locally, ordinary traffic already sits above it (about 2.8 s p95 for template turns, 3.9 s for LLM turns), so paging at 1.8 s would fire all day. 5 s is about 1.3x the LLM baseline and 5 s is a histogram bucket edge, so a p95 above it means more than 5 percent of turns took over 5 s. It fires on real degradation, such as a core-bank tool taking 2.5 s or more on top of the LLM. The gap between target and baseline is a tuning job (STT, endpointing, LLM first token), not an incident.
+The **target** is p95 under 1.8 s, and the Latency dashboard draws that line (red). The alert does not use it: measured locally, ordinary traffic already sits above it (about 2.8 s p95 for template turns, 3.9 s for LLM turns), so paging at 1.8 s would fire all day. 4.5 s is about 0.6 s above the slowest ordinary stage (LLM turns), and the 5-turn floor keeps one slow call from paging. It fires on real degradation, such as a core-bank tool taking 2.5 s on top of the LLM (p95 about 4.8 s in QA's drill). It can't sit higher: the agent gives up on the core bank after 3 s, so a slower bank shows as "bank down", not as a slow turn, and a 5 s line would almost never be crossed. The gap between target and baseline is a tuning job (STT, endpointing, LLM first token), not an incident.
 
 ## First look
 Open the panel, then narrow by stage and by tool.
@@ -29,7 +29,7 @@ Open the panel, then narrow by stage and by tool.
 
 ## Drill to reproduce
 ```
-make fault-slow t=accounts ms=4000
-make e2e          # run it until at least 5 turns, several of them balance turns, land within 10 minutes
+make fault-slow t=accounts ms=2500
+make e2e          # three calls within 10 minutes: at least 5 turns, three of them balance turns
 ```
-Expect the alert to fire after about 5 minutes above 5 s, and `voice_tool_seconds{tool="accounts"}` p95 above 3 s. (2500 ms moves p95 to about 4.8 s: visible on the panel, below the paging line.) Clear with `make fault-clear`.
+Expect the alert to fire after about 5 minutes above 4.5 s, and `voice_tool_seconds{tool="accounts"}` p95 above 2 s. Don't go above about 2800 ms: past the agent's 3 s core-bank timeout the call says the bank is down instead. Clear with `make fault-clear`.

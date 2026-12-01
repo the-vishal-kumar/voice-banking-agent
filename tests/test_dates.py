@@ -36,6 +36,8 @@ CASES = [
     ("January 1st, 2000", full("2000-01-01")),
     ("january the first two thousand", full("2000-01-01")),
     ("the twelfth of April, nineteen ninety", full("1990-04-12")),
+    ("is the twelfth of April 19 90", full("1990-04-12")),
+    ("19 90 04 12", full("1990-04-12")),
     ("twelve April nineteen ninety", full("1990-04-12")),
     ("April twelfth 1990", full("1990-04-12")),
     ("twenty first of March nineteen eighty seven", full("1987-03-21")),

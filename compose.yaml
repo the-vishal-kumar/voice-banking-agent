@@ -255,7 +255,7 @@ services:
     volumes: [uptimedata:/app/data]
     ports: ["127.0.0.1:3311:3001"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 178m } } }
+    deploy: { resources: { limits: { memory: 185m } } }
 
   # One-shot: creates Phoenix's ingest key for Alloy and writes it to stdout (`make phoenix-key` stores it in .env)
   phoenix-key:

@@ -74,7 +74,10 @@ class Call:
         self.balance_served = False  # for the call's outcome (see outcome())
         self.bank_error = False
         self.turn = 0  # caller turns heard so far (hear())
-        self._dob_turn = -1  # the caller turn of the last bank verify: at most one per turn
+        self._dob_turn = -1
+        self._checking: str | None = (
+            None  # the date at the bank right now  # the caller turn of the last bank verify: at most one per turn
+        )
         self._mismatched: dict[str, str] = {}  # date -> its reply: a date the bank refused is never sent again
         self._heard: list[str] = []  # caller turns since the last verify, so a date split across two turns parses
         self._handoff_line: str | None = None
@@ -169,15 +172,17 @@ class Call:
         if dob in self._mismatched:  # the same date again (or one utterance split in two): no second attempt
             telemetry.log(log, logging.INFO, "verify", outcome="repeat", customer_id=self.customer_id)
             return self._mismatched[dob]
-        if self._dob_turn == self.turn:  # a second date in the same caller turn waits for the next turn
+        if self._dob_turn == self.turn or dob == self._checking:  # same turn, or this date is at the bank now
             telemetry.log(log, logging.INFO, "verify", outcome="same_turn", customer_id=self.customer_id)
             return ""
-        self._dob_turn = self.turn  # set before the await: a concurrent second call sees it
+        self._dob_turn, self._checking = self.turn, dob  # before the await: a concurrent call sees them
         self._heard = []
         try:
             r = await self.bank.verify(self.customer_id, dob)
         except BankError as err:
             return self._down(err)
+        finally:
+            self._checking = None
         if r["verified"]:
             outcome, line = "ok", "verified"
             self.session = r.get("session")

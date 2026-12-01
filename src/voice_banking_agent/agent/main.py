@@ -43,6 +43,7 @@ from voice_banking_agent import telemetry
 from voice_banking_agent.agent import metrics, pricing
 from voice_banking_agent.agent.auth import Call
 from voice_banking_agent.agent.bank import Bank
+from voice_banking_agent.agent.speech import LINES
 from voice_banking_agent.config import refuse_example_secrets
 
 log = logging.getLogger("voice_banking_agent.agent")
@@ -100,6 +101,7 @@ async def request_human(ctx: RunContext[Call]) -> None:
 # Every tool is declared in every state: Call refuses an out-of-state call with a templated line. A tool missing
 # from the request made Groq refuse the whole reply when the model called it anyway, which looked like an outage.
 TOOLS = [verify_date_of_birth, get_balance, request_human]
+ASK_REST = {LINES["dob_year"], LINES["dob_partial"]}  # lines asking for the rest of a date
 
 
 class Vaani(Agent):
@@ -118,6 +120,14 @@ class Vaani(Agent):
         cancel = getattr(getattr(self.session, "_activity", None), "_cancel_preemptive_generation", None)
         if cancel is not None:
             cancel()
+        if line in ASK_REST:
+            # Half a date often means a breath at the comma ("the twelfth of April, | nineteen ninety"). Asking
+            # at once talks over the rest, and on real calls that rest was then lost. Wait a moment: if the
+            # caller carries on, stay quiet and their next turn completes the date.
+            for _ in range(12):
+                if self.session.user_state == "speaking":
+                    raise StopResponse
+                await asyncio.sleep(0.1)
         if line:
             self.templates.add(line)
             self.session.say(line)
@@ -272,8 +282,9 @@ def _openai_llm(model: str, base_url: str | None, api_key: str) -> openai.LLM:
     @instance.on("error")
     def _on_error(ev) -> None:  # responses with a status are counted by the hook; this adds transport failures
         err = ev.error
-        if is_model_error(err):  # before the filter below: the plugin may wrap it in any APIError subtype
-            instance._model_error = True  # read by the adapter's availability handler
+        # set on every error, so a real outage after a model error is counted (read by the availability handler)
+        instance._model_error = is_model_error(err)
+        if instance._model_error:  # before the filter below: the plugin may wrap it in any APIError subtype
             telemetry.log(log, logging.WARNING, "llm model error", provider=provider, kind="llm")
             return
         if isinstance(err, APIStatusError) or not isinstance(err, APIConnectionError):

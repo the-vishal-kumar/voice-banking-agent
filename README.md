@@ -130,7 +130,7 @@ A production problem should be explainable from telemetry alone: a dashboard sho
 
 | Alert | Fires when | Runbook |
 |---|---|---|
-| Turn latency p95 high | end-to-end turn p95 over 5 s for 5 minutes, with at least 5 turns in 10 minutes (the 1.8 s target is drawn on the dashboard; ordinary turns sit above it today, see the runbook) | [turn-latency](docs/runbooks/turn-latency.md) |
+| Turn latency p95 high | end-to-end turn p95 over 4.5 s for 5 minutes, with at least 5 turns in 10 minutes (the 1.8 s target is drawn on the dashboard; ordinary turns sit above it today, see the runbook) | [turn-latency](docs/runbooks/turn-latency.md) |
 | HTTP error rate high | over 5% 5xx on corebank and web, with traffic | [error-rate](docs/runbooks/error-rate.md) |
 | Provider fallback or errors | an LLM fell back, or 3+ provider errors in 10 minutes | [provider-fallback](docs/runbooks/provider-fallback.md) |
 | Auth lock spike | 3+ profiles locked in 15 minutes | [auth-locks](docs/runbooks/auth-locks.md) |

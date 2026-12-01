@@ -129,6 +129,8 @@ def parse(text: str) -> tuple[str | None, frozenset[str]]:
         a, b, y = m.groups()
         d, mo = (b, a) if int(a) <= 12 < int(b) else (a, b)  # month-first only when that is the sole valid reading
         return _iso(y, mo, d), _ALL
+    # a year heard as two groups ("19 90") is one year; eight digits in a row still read the same after the join
+    t = re.sub(r"(?<!\d)(19|20) (\d\d)(?!\d)", r"\1\2", t)
     tk = [w for w in re.findall(r"[a-z]+|\d+", t) if w not in _SKIP]
     if iso := _digit_run(tk):
         return iso, _ALL

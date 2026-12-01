@@ -482,7 +482,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "End to end",
-      "description": "Target p95 under 1.8 s (red line). The alert pages only above 5 s with at least 5 turns in 10 minutes: see the turn-latency runbook.",
+      "description": "Target p95 under 1.8 s (red line). The alert pages only above 4.5 s with at least 5 turns in 10 minutes: see the turn-latency runbook.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -519,7 +519,7 @@
               },
               {
                 "color": "dark-red",
-                "value": 5
+                "value": 4.5
               }
             ]
           },
