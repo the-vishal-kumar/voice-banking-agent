@@ -102,7 +102,15 @@ prometheus.remote_write "default" {
 prometheus.exporter.unix "host" {
   procfs_path = "/host/proc"
   sysfs_path  = "/host/sys"
-  rootfs_path = "/host/root" // disk figures from the host's filesystems, not this container's overlay
+  // Only the host disk's mountpoint exists under /host/disk (an empty directory on that disk, see compose.yaml);
+  // statfs of any other mountpoint fails and it is skipped.
+  rootfs_path = "/host/disk"
+
+  filesystem {
+    // the default list, plus /var, /tmp and /run themselves: the parent folders of the probe mount (locally
+    // /host/disk/var/lib) exist in this container and would report its own overlay under those names
+    mount_points_exclude = "^/(dev|proc|sys|run|tmp|var)$|^/(dev|proc|sys|run|var/lib/docker|var/lib/containers)/"
+  }
 }
 
 prometheus.scrape "host" {
@@ -111,8 +119,8 @@ prometheus.scrape "host" {
   scrape_interval = "15s"
 }
 
-// The host disk is mountpoint "/" on a server. Docker Desktop's VM keeps its disk at /var/lib with an overlay
-// root, so locally that mount is reported as "/" (HOST_DISK_MOUNTPOINT; a no-op where no such mount exists).
+// The host disk is mountpoint "/" on a server (HOST_DISK_MOUNTPOINT=/ there). Docker Desktop's VM keeps its disk
+// at /var/lib with an overlay root, so locally that mount is reported as "/".
 prometheus.relabel "host" {
   rule {
     source_labels = ["mountpoint"]

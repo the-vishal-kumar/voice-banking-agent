@@ -127,7 +127,9 @@ services:
       - ./ops/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /proc:/host/proc:ro # host CPU/memory/disk metrics, read-only
       - /sys:/host/sys:ro
-      - /:/host/root:ro # disk free of the host's own filesystems (rule 7), read-only
+      # Disk free (rule 7): one empty directory on the host's disk, never the host root (secrets live there).
+      # The exporter reads statfs(<rootfs>/<mountpoint>), so the directory sits at the host disk's mountpoint.
+      - /var/lib/voice-banking-agent/diskprobe:/host/disk${HOST_DISK_MOUNTPOINT:-/var/lib}:ro
       - alloydata:/var/lib/alloy
     # Alloy has no env_file: every sys.env() name in config.alloy is listed here. Production values go in the
     # server .env. An empty LIVEKIT_METRICS_ADDR turns the LiveKit scrape off (rollback, see dev notes).

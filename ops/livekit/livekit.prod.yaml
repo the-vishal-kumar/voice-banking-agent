@@ -1,11 +1,8 @@
 # LiveKit in production (compose.prod.yaml). Keys come from LIVEKIT_KEYS in the environment, never from here.
 port: 7880 # signalling; nginx proxies wss://lk.phone-banking-agent.gyaan.fun to it
-# signalling never listens publicly; media below does. 172.30.0.1 is the project network's gateway
-# (compose.prod.yaml) so Alloy can scrape metrics; LiveKit refuses to start if that address doesn't exist.
-# Rollback: back to ["127.0.0.1"] and an empty LIVEKIT_METRICS_ADDR.
-bind_addresses: ["127.0.0.1", "172.30.0.1"]
+bind_addresses: ["127.0.0.1"] # signalling never listens publicly; media below does
 prometheus:
-  port: 6789 # metrics, scraped by Alloy at 172.30.0.1:6789
+  port: 6789 # metrics on 127.0.0.1 only; nginx bridges just this port to Alloy (ops/nginx/voice-banking-agent-metrics.conf)
 rtc:
   tcp_port: 7881 # media over TCP when a network blocks UDP
   port_range_start: 50000

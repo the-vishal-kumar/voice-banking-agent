@@ -19,6 +19,8 @@ check-secrets: env ## production only: refuse the example secrets from .env.exam
 	done
 
 up: env check-secrets ## build and start everything, then seed the bank if it's empty
+	@# the one host directory Alloy mounts for disk free (Linux servers; Docker Desktop makes it in its VM)
+	@test "$$(uname)" = Darwin || install -d -m 755 /var/lib/voice-banking-agent/diskprobe
 	$(COMPOSE) build corebank # one build: corebank, agent, web and seed share this image; parallel builds race on its tag
 	$(COMPOSE) up -d --wait
 	@$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -tAc "SELECT to_regclass('customers')" | grep -q customers \
@@ -96,6 +98,8 @@ OPS_SECRET := /root/.voice-banking-agent-ops-login
 prod-nginx: ## server: install the nginx site and the ops login, then reload
 	install -m 644 ops/nginx/voice-banking-agent.conf /etc/nginx/sites-available/voice-banking-agent.conf
 	ln -sf /etc/nginx/sites-available/voice-banking-agent.conf /etc/nginx/sites-enabled/voice-banking-agent.conf
+	install -m 644 ops/nginx/voice-banking-agent-metrics.conf /etc/nginx/sites-available/voice-banking-agent-metrics.conf
+	ln -sf /etc/nginx/sites-available/voice-banking-agent-metrics.conf /etc/nginx/sites-enabled/voice-banking-agent-metrics.conf
 	@test -f /etc/nginx/voice-banking-agent.htpasswd || { \
 		command -v htpasswd >/dev/null || apt-get install -y -qq apache2-utils >/dev/null; \
 		pw=$$(openssl rand -hex 12); \

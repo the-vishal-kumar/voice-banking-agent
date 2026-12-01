@@ -50,7 +50,7 @@ That builds the image, starts everything, and seeds the bank on first run. Then:
 |---|---|
 | Call page | http://localhost:8200 |
 | Core-banking API docs | http://localhost:8100/docs |
-| Grafana (dashboard "voice-banking-agent: overview") | http://localhost:3300 (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`) |
+| Grafana (folder "voice-banking-agent", see [Observability](#observability)) | http://localhost:3300 (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`) |
 | Phoenix | http://localhost:6006 |
 | Uptime Kuma | http://localhost:3311 |
 
@@ -109,6 +109,44 @@ make fault-clear
 ```
 
 Any fault: `PUT /admin/faults` with `{"target": "cards", "error_rate": 0.3}` (or `latency_ms`, `timeout`). The "Faults injected" panel turns red while one is active.
+
+## Observability
+
+A production problem should be explainable from telemetry alone: a dashboard shows when and how much, the call's logs show what happened, its trace shows where the time went, and a runbook says what to do. Metrics go to Prometheus, logs to Loki, traces to Tempo (and LLM spans to Phoenix), all through Alloy; Grafana shows them.
+
+**Dashboards** (Grafana, folder "voice-banking-agent"; each links to the others and ends with a logs and traces row filtered by `call_id`):
+
+| Dashboard | Shows |
+|---|---|
+| [Calls](http://localhost:3300/d/vba-calls) | active calls, calls a minute, outcomes (resolved, handed off, bank down, locked, unknown caller, abandoned), auth results and locks, call duration, template share, and **Recent calls**: one row per call with its outcome, cost and links to its logs and trace |
+| [Voice latency](http://localhost:3300/d/vba-latency) | p50/p95/p99 of each turn stage (speech-to-text final, end of turn, LLM first token, first audio byte, end to end), core-bank time per tool, LLM time per provider, the slowest turns |
+| [Providers](http://localhost:3300/d/vba-providers) | requests and errors per provider (Groq, OpenAI, Deepgram), 429s, fallbacks to OpenAI, rate-limit headroom from Groq's and OpenAI's headers. Deepgram sends no quota header: check its balance in the Deepgram console |
+| [Cost](http://localhost:3300/d/vba-cost) | estimated spend at list prices (`src/voice_banking_agent/agent/pricing.py`, from [COST.md](docs/COST.md)), cost per call, minutes, characters and tokens, cached-token and no-LLM shares |
+| [Core bank](http://localhost:3300/d/vba-corebank) | request rate, errors and latency per route, database time, injected faults, the service graph |
+| [Infra](http://localhost:3300/d/vba-infra) | host CPU, memory, swap and disk, memory and CPU per service against its limit, restarts, OOM kills, probes, certificate days left |
+| [LiveKit](http://localhost:3300/d/vba-livekit) | rooms, participants, tracks, packet loss, jitter, round-trip time |
+
+**Alerts** (Grafana-managed, `ops/grafana/provisioning/alerting/`), each with a [runbook](docs/runbooks/README.md) and a link to its panel:
+
+| Alert | Fires when | Runbook |
+|---|---|---|
+| Turn latency p95 high | end-to-end turn p95 over 2.5 s for 5 minutes | [turn-latency](docs/runbooks/turn-latency.md) |
+| HTTP error rate high | over 5% 5xx on corebank and web, with traffic | [error-rate](docs/runbooks/error-rate.md) |
+| Provider fallback or errors | an LLM fell back, or 3+ provider errors in 10 minutes | [provider-fallback](docs/runbooks/provider-fallback.md) |
+| Auth lock spike | 3+ profiles locked in 15 minutes | [auth-locks](docs/runbooks/auth-locks.md) |
+| Core bank down | its health probe fails for a minute | [corebank-down](docs/runbooks/corebank-down.md) |
+| Host memory low | under 10% available for 5 minutes | [host-memory](docs/runbooks/host-memory.md) |
+| Host disk low | under 15% free on `/` for 10 minutes | [host-disk](docs/runbooks/host-disk.md) |
+| LiveKit down | signalling probe or metrics scrape down for 2 minutes | [livekit-down](docs/runbooks/livekit-down.md) |
+| Certificate expires soon | under 14 days left | [cert-expiry](docs/runbooks/cert-expiry.md) |
+
+Alerts email `ALERT_EMAIL` when `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` are set in `.env`. Left empty, alerts still show under Grafana > Alerting. Known trade-off: every app container loads `.env`, so it also sees the SMTP settings; a Grafana-only env file would fix that.
+
+**From a number to one call:** a panel's "Logs for this window" link, or the Recent calls table, gives a `call_id`; that call's log lines carry its `trace_id`; the trace in Tempo shows `voice.call` with its turns, LLM requests and core-bank calls, down to the core bank's database queries. The same call in Phoenix shows each LLM request's model, tokens and first-token time. No transcript, chat text, tool argument, date of birth or phone number is in any metric, span or log line.
+
+**Status page:** `make uptime-provision` writes the public status page and five monitors (call page, web health, core bank health, LiveKit signalling, Grafana) straight into Uptime Kuma's database, safe to re-run; `make uptime-check` checks them (`make uptime-check url=https://status.phone-banking-agent.gyaan.fun` in production). The page is http://localhost:3311/status/vaani; in production only the status page's own paths skip the ops login.
+
+**Drills:** each runbook ends with the command that fires its alert locally (`make fault-slow`, `make fault-traffic`, stopping a service).
 
 ## Build log
 

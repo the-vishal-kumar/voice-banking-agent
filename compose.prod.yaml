@@ -20,13 +20,19 @@ services:
       - /etc/letsencrypt/archive/voice-banking-agent:/etc/letsencrypt/archive/voice-banking-agent:ro
     deploy: { resources: { limits: { memory: 320m } } }
 
+  alloy:
+    networks:
+      default: { ipv4_address: 172.30.0.10 }
+      dockersock: {}
+
   agent:
     network_mode: !reset null
     networks: [default]
     environment:
       LIVEKIT_URL: wss://lk.phone-banking-agent.gyaan.fun
 
-# A fixed subnet: LiveKit (host network) binds its metrics port on this gateway so Alloy can reach it.
+# A fixed subnet and a fixed address for Alloy: the host's nginx bridges LiveKit's metrics (127.0.0.1:6789) to
+# 172.30.0.1:6789 for Alloy's address only, and the firewall allows only that address.
 networks:
   default:
     ipam:

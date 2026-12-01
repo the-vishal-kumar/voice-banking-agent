@@ -17,6 +17,14 @@ mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-keys-only.conf
 sshd -t && systemctl reload ssh
 
+echo "== telemetry: disk probe directory and nginx's metrics bridge"
+# Alloy mounts only this empty directory (on the root disk) to read disk free; never the host root.
+install -d -m 755 /var/lib/voice-banking-agent/diskprobe
+# nginx listens on the project network's gateway (172.30.0.1) for LiveKit's metrics; that address exists only
+# once Docker has created the network, so let nginx bind it before then (nginx starts first at boot).
+printf 'net.ipv4.ip_nonlocal_bind = 1\n' > /etc/sysctl.d/60-voice-banking-agent.conf
+sysctl -q --system
+
 echo "== firewall (rules added in place, never a reset: no window with the firewall off; safe to re-run)"
 ufw allow 22/tcp comment 'ssh' >/dev/null # first, so enabling can't lock us out
 ufw default deny incoming >/dev/null
@@ -28,7 +36,7 @@ ufw allow 3478/udp comment 'livekit turn udp' >/dev/null
 ufw allow 5349/tcp comment 'livekit turn tls' >/dev/null
 ufw allow 50000:60000/udp comment 'livekit webrtc media' >/dev/null
 ufw allow 30000:40000/udp comment 'livekit turn relay' >/dev/null
-ufw allow from 172.30.0.0/24 to 172.30.0.1 port 6789 proto tcp comment 'livekit metrics to alloy' >/dev/null # project network only (compose.prod.yaml)
+ufw allow from 172.30.0.10 to 172.30.0.1 port 6789 proto tcp comment 'livekit metrics to alloy' >/dev/null # Alloy's fixed address (compose.prod.yaml)
 ufw --force enable >/dev/null
 ufw status numbered
 

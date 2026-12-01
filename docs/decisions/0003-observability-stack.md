@@ -21,4 +21,8 @@ Every log line, span and metric carries `call_id`; logs carry `trace_id`. `call_
 - **Hosted Grafana Cloud free tier**: would work, but self-hosting is part of the point and keeps data on our box.
 
 ## Consequences
-About 1.5–2 GB of RAM for the stack, capped per container. Retention is 14 days for logs and traces, 15 days for metrics.
+Memory limits add up to 3.78 GB on the 4 GB box (2 GB swap), with about 1.9–2.8 GB expected in use: agent 896m, db 320m, corebank 160m, web 96m, LiveKit 320m, socket proxy 32m, Alloy 288m, Prometheus 320m, Loki 256m, Tempo 320m, Grafana 224m, Phoenix 384m, Uptime Kuma 160m. The Go services get a `GOMEMLIMIT` under their limit so they collect garbage before the kernel kills them. Container logs rotate at 3 × 10 MB per service.
+
+Retention: logs and traces 14 days, metrics 15 days or 1 GB (whichever comes first), Phoenix 14 days.
+
+Agent metrics are Prometheus files shared by the agent's job processes (one process per call) and scraped from the worker, not OTLP: each process exporting its own cumulative counters under one series made calls overwrite each other. Per-container memory and CPU come from Alloy's process exporter, not cAdvisor (see JOURNEY).
