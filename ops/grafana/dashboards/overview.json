@@ -1,8 +1,8 @@
 {
-  "uid": "vaani-overview",
-  "title": "Vaani: overview",
+  "uid": "voice-banking-agent-overview",
+  "title": "voice-banking-agent: overview",
   "tags": [
-    "vaani"
+    "voice-banking-agent"
   ],
   "timezone": "browser",
   "schemaVersion": 39,

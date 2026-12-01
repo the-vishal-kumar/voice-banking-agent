@@ -8,13 +8,13 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
 COPY src ./src
 RUN uv sync --frozen --no-dev
-RUN useradd --system --uid 10001 vaani
-USER vaani
-LABEL project=vaani
+RUN useradd --system --uid 10001 app
+USER app
+LABEL project=voice-banking-agent
 
 # make test: same image plus dev tools
 FROM base AS test
 USER root
 RUN uv sync --frozen
 COPY tests ./tests
-USER vaani
+USER app

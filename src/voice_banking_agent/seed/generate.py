@@ -3,7 +3,7 @@
 Deterministic: the same SEED and SEED_AS_OF always produce the same bank, so a bug report
 ("customer GB0000042, transaction 1234") means the same thing on every machine.
 
-    python -m vaani.seed.generate            # rebuild the database from DATABASE_URL
+    python -m voice_banking_agent.seed.generate            # rebuild the database from DATABASE_URL
 """
 
 import datetime as dt

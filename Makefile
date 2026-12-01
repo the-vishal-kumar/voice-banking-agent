@@ -13,7 +13,7 @@ env: ## create .env from .env.example if missing
 
 up: env ## build and start everything, then seed the bank if it's empty
 	$(COMPOSE) up -d --build --wait
-	@$(COMPOSE) exec -T db psql -U vaani -d vaani -tAc "SELECT to_regclass('customers')" | grep -q customers \
+	@$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -tAc "SELECT to_regclass('customers')" | grep -q customers \
 		|| $(MAKE) seed
 	@echo "core bank  http://localhost:8100/docs"
 	@echo "grafana    http://localhost:3300  (admin / GRAFANA_ADMIN_PASSWORD)"
@@ -35,7 +35,7 @@ logs: ## follow logs (make logs s=corebank)
 test: env ## lint, then unit and API tests against a throwaway database
 	uv run ruff check . && uv run ruff format --check .
 	$(COMPOSE) up -d --wait db
-	$(COMPOSE) exec -T db psql -U vaani -d vaani -qc "DROP DATABASE IF EXISTS vaani_test" -c "CREATE DATABASE vaani_test"
+	$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -qc "DROP DATABASE IF EXISTS voice_banking_agent_test" -c "CREATE DATABASE voice_banking_agent_test"
 	$(COMPOSE) run --rm --build --no-deps test
 
 lint: ## ruff check and format check
@@ -52,5 +52,5 @@ fault-clear: ## clear every injected fault
 	curl -s -X DELETE localhost:8100/admin/faults -H "Authorization: Bearer $$(grep ^ADMIN_TOKEN .env | cut -d= -f2)"; echo
 
 prune: ## remove this project's unused images and the build cache (never volumes)
-	docker image prune -af --filter label=project=vaani
+	docker image prune -af --filter label=project=voice-banking-agent
 	docker builder prune -af

@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 from opentelemetry import metrics
 
-_injected = metrics.get_meter("vaani.corebank").create_counter(
+_injected = metrics.get_meter("voice_banking_agent.corebank").create_counter(
     "corebank_faults_injected", description="Requests a fault was injected into, by kind and target"
 )
 

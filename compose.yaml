@@ -1,12 +1,12 @@
-# Local stack: `make up`. Production runs the same file as project `vaani` (make prod-up).
-name: vaani-dev
+# Local stack: `make up`. Production runs the same file as project `voice-banking-agent` (make prod-up).
+name: voice-banking-agent-dev
 
 x-app: &app
   build: .
-  image: vaani-app:${GIT_SHA:-dev}
+  image: voice-banking-agent-app:${GIT_SHA:-dev}
   env_file: .env
   environment: &app-env
-    DATABASE_URL: postgresql://vaani:${POSTGRES_PASSWORD}@db:5432/vaani
+    DATABASE_URL: postgresql://voice_banking_agent:${POSTGRES_PASSWORD}@db:5432/voice_banking_agent
     OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
     OTEL_SEMCONV_STABILITY_OPT_IN: http
     ENV: ${ENV:-dev}
@@ -18,12 +18,12 @@ services:
   db:
     image: pgvector/pgvector:0.8.7-pg17
     environment:
-      POSTGRES_USER: vaani
-      POSTGRES_DB: vaani
+      POSTGRES_USER: voice_banking_agent
+      POSTGRES_DB: voice_banking_agent
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: pg_isready -U vaani -d vaani
+      test: pg_isready -U voice_banking_agent -d voice_banking_agent
       interval: 5s
       retries: 20
     restart: unless-stopped
@@ -32,7 +32,7 @@ services:
   # One-shot: rebuild Gyaan Bank's data. `make seed`
   seed:
     <<: *app
-    command: python -m vaani.seed.generate
+    command: python -m voice_banking_agent.seed.generate
     restart: "no"
     profiles: [tools]
 
@@ -40,10 +40,10 @@ services:
   test:
     <<: *app
     build: { context: ., target: test }
-    image: vaani-app-test:${GIT_SHA:-dev}
+    image: voice-banking-agent-app-test:${GIT_SHA:-dev}
     environment:
       <<: *app-env
-      DATABASE_URL: postgresql://vaani:${POSTGRES_PASSWORD}@db:5432/vaani_test
+      DATABASE_URL: postgresql://voice_banking_agent:${POSTGRES_PASSWORD}@db:5432/voice_banking_agent_test
       OTEL_EXPORTER_OTLP_ENDPOINT: ""
     command: pytest -q -p no:cacheprovider tests
     restart: "no"
@@ -51,7 +51,7 @@ services:
 
   corebank:
     <<: *app
-    command: uvicorn vaani.corebank.app:app --host 0.0.0.0 --port 8100 --no-access-log
+    command: uvicorn voice_banking_agent.corebank.app:app --host 0.0.0.0 --port 8100 --no-access-log
     ports: ["127.0.0.1:8100:8100"]
     healthcheck:
       test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8100/healthz')"
@@ -72,7 +72,7 @@ services:
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 64m } } }
 
-  # Alloy: receives OTLP traces and metrics from the services, reads every vaani container's stdout,
+  # Alloy: receives OTLP traces and metrics from the services, reads every voice-banking-agent container's stdout,
   # and forwards to Tempo, Prometheus and Loki.
   alloy:
     image: grafana/alloy:v1.22.0

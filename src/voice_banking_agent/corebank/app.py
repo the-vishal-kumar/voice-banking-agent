@@ -26,8 +26,8 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from vaani import telemetry
-from vaani.corebank import faults
+from voice_banking_agent import telemetry
+from voice_banking_agent.corebank import faults
 
 telemetry.setup("corebank")
 log = logging.getLogger("corebank")

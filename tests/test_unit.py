@@ -5,9 +5,9 @@ import json
 import logging
 import random
 
-from vaani import telemetry
-from vaani.corebank import faults
-from vaani.seed.generate import DEMO_CALLERS, Generator
+from voice_banking_agent import telemetry
+from voice_banking_agent.corebank import faults
+from voice_banking_agent.seed.generate import DEMO_CALLERS, Generator
 
 AS_OF = dt.date(2026, 12, 1)
 

@@ -18,8 +18,8 @@ DOB = {AARAV: "1990-04-12", ROHAN: "1988-01-27", MEERA: "1979-11-15", KABIR: "19
 def api():
     from fastapi.testclient import TestClient
 
-    from vaani.corebank.app import app
-    from vaani.seed.generate import Generator, load
+    from voice_banking_agent.corebank.app import app
+    from voice_banking_agent.seed.generate import Generator, load
 
     load(os.environ["DATABASE_URL"], Generator(42, dt.date(2026, 12, 1)).build())
     with TestClient(app, headers={"Authorization": f"Bearer {os.environ['CORE_BANK_TOKEN']}"}) as client:
@@ -44,7 +44,7 @@ def test_needs_service_token(api):
 
 
 def test_secrets_fail_closed(monkeypatch):
-    from vaani.corebank.app import _required_secret
+    from voice_banking_agent.corebank.app import _required_secret
 
     monkeypatch.setenv("SOME_TOKEN", "")
     with pytest.raises(RuntimeError):

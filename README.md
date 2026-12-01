@@ -4,6 +4,8 @@ Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's ca
 
 > Gyaan Bank and all its data are made up. No real bank, customer or card is involved.
 
+**Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
+
 **Status (1 Dec 2026):** the foundation is in: the seeded bank, the core-banking API and the full observability stack. The voice agent comes next. Progress is in [the build log](#build-log).
 
 ## What's here
@@ -24,9 +26,9 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech      
 
 | Part | What it does |
 |---|---|
-| `src/vaani/seed` | Builds the bank from a seed: 200 customers, ~43,000 transactions over 6 months, debit and credit cards, loans, tickets, and policy documents (fees, lost card, disputes, KYC, hours) |
-| `src/vaani/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, then a session bound to that customer and call for everything else: accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
-| `src/vaani/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
+| `src/voice_banking_agent/seed` | Builds the bank from a seed: 200 customers, ~43,000 transactions over 6 months, debit and credit cards, loans, tickets, and policy documents (fees, lost card, disputes, KYC, hours) |
+| `src/voice_banking_agent/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, then a session bound to that customer and call for everything else: accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
+| `src/voice_banking_agent/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |
 | `docs/JOURNEY.md` | How it was built, step by step: what we did, decided and fixed, in order |
@@ -44,7 +46,7 @@ That builds the image, starts everything, and seeds the bank on first run. Then:
 | | |
 |---|---|
 | Core-banking API docs | http://localhost:8100/docs |
-| Grafana (dashboard "Vaani: overview") | http://localhost:3300 (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`) |
+| Grafana (dashboard "voice-banking-agent: overview") | http://localhost:3300 (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`) |
 | Phoenix | http://localhost:6006 |
 | Uptime Kuma | http://localhost:3311 |
 

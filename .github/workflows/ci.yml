@@ -15,13 +15,13 @@ jobs:
       db:
         image: pgvector/pgvector:0.8.7-pg17
         env:
-          POSTGRES_USER: vaani
-          POSTGRES_PASSWORD: vaani
-          POSTGRES_DB: vaani_test
+          POSTGRES_USER: voice_banking_agent
+          POSTGRES_PASSWORD: voice_banking_agent
+          POSTGRES_DB: voice_banking_agent_test
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U vaani" --health-interval 5s --health-retries 20
+        options: --health-cmd "pg_isready -U voice_banking_agent" --health-interval 5s --health-retries 20
     env:
-      DATABASE_URL: postgresql://vaani:vaani@localhost:5432/vaani_test
+      DATABASE_URL: postgresql://voice_banking_agent:voice_banking_agent@localhost:5432/voice_banking_agent_test
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.0

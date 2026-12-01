@@ -36,3 +36,13 @@ Two things we fixed along the way: the phone lookup was a GET with the number in
 **Independence.** Vaani is its own project: its own `.env`, its own compose project, nothing shared with any other repo.
 
 **Hosting.** Decided: the existing Vultr server, at `phone-banking.gyaan.fun`. Checking the box over SSH found 1 vCPU and 1.6 GB of RAM with about 1 GB available, while the full self-hosted stack needs about 3–4 GB. That changes the deployment shape; see the next entry.
+
+**Finding a server that stays up for good.** The MVP is meant to stay deployed as a portfolio project, so "free" has to mean free forever, not free for a few months:
+- The AWS command line on the build machine turned out to be signed in to an employer's account, not a personal one. Nothing was created there; personal projects never touch it.
+- The personal AWS account had no credits and an expired 12-month free tier, so a 4 GB instance would have been billed (about ₹920 for 4 days).
+- AWS's newer free plan gives credits for up to 6 months only, and its free micro instances have 1 GB, less than the Vultr box.
+- Forever-free options left: Oracle's Always Free Arm servers (big enough, but idle servers can be reclaimed), or the existing Vultr box with dashboards and logs on Grafana Cloud's free tier.
+- The Vultr box is a 2 GB plan, of which the OS sees about 1.6 GB. The app alone needs about 1 GB; the full self-hosted stack needs about 4 GB.
+- Being weighed: a second Vultr instance (2 vCPU / 4 GB, $20 a month) so everything stays self-hosted on a machine of its own.
+
+**Names (1 Dec, late evening).** Callers meet *Vaani*; developers see the repo name. Every development-side name was renamed from `vaani` to `voice-banking-agent` (compose project, images, containers, Grafana folder and dashboard, log labels) or `voice_banking_agent` where dashes aren't allowed (the Python package, Postgres user and database). Checked after the rename: all 16 tests pass, the stack comes up as `voice-banking-agent-dev`, logs arrive in Loki under the new project label, metrics reach Prometheus, and the dashboard sits in its new folder. The old local volumes (`vaani-dev_*`, fake seeded data only) were left in place for a manual clean-up.
