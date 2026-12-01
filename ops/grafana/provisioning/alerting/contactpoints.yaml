@@ -1,0 +1,12 @@
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: vba-email
+    receivers:
+      - uid: vba-email
+        type: email
+        settings:
+          # interpolated by Grafana provisioning from the container env; empty SMTP just means nothing is sent
+          addresses: $ALERT_EMAIL
+          singleEmail: true

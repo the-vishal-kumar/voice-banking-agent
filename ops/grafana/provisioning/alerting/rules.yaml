@@ -1,0 +1,367 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: vba
+    folder: voice-banking-agent
+    interval: 30s
+    rules:
+      - uid: vba-turn-latency
+        title: "Turn latency p95 high"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "histogram_quantile(0.95, sum by (le) (rate(voice_turn_e2e_seconds_bucket[10m])))"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [2.5] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Turn latency p95 is above 2.5 s for 5 minutes"
+          runbook: turn-latency.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/turn-latency.md
+          __dashboardUid__: vba-latency
+          __panelId__: "5"
+        labels:
+          severity: warning
+
+      - uid: vba-error-rate
+        title: "HTTP error rate high"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "sum(rate(http_server_request_duration_seconds_count{job=~\"corebank|web\",http_response_status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(http_server_request_duration_seconds_count{job=~\"corebank|web\"}[5m])), 1e-9) and on() (sum(rate(http_server_request_duration_seconds_count{job=~\"corebank|web\"}[5m])) > 0.02)"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [0.05] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 3m
+        annotations:
+          summary: "Core bank or web 5xx ratio is above 5 percent for 3 minutes"
+          runbook: error-rate.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/error-rate.md
+          __dashboardUid__: vba-corebank
+          __panelId__: "2"
+        labels:
+          severity: critical
+
+      - uid: vba-provider-fallback
+        title: "Provider fallback or errors"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "(sum by (provider) (increase(voice_llm_fallback_total[15m])) >= 1) or (sum by (provider) (increase(voice_provider_requests_total{outcome!=\"ok\"}[10m])) >= 3)"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [0] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        annotations:
+          summary: "An LLM fallback happened or a provider is returning errors"
+          runbook: provider-fallback.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/provider-fallback.md
+          __dashboardUid__: vba-providers
+          __panelId__: "5"
+        labels:
+          severity: warning
+
+      - uid: vba-auth-locks
+        title: "Auth lock spike"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(voice_auth_attempts_total{result=\"locked\"}[15m]))"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [2.5] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        annotations:
+          summary: "Three or more customers were locked out in 15 minutes"
+          runbook: auth-locks.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/auth-locks.md
+          __dashboardUid__: vba-calls
+          __panelId__: "7"
+        labels:
+          severity: warning
+
+      - uid: vba-corebank-down
+        title: "Core bank down"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "min(probe_success{job=\"corebank-health\"})"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [1] } }]
+              refId: C
+        noDataState: Alerting
+        execErrState: Alerting
+        for: 1m
+        annotations:
+          summary: "Core bank health probe is failing or has no data"
+          runbook: corebank-down.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/corebank-down.md
+          __dashboardUid__: vba-infra
+          __panelId__: "9"
+        labels:
+          severity: critical
+
+      - uid: vba-host-memory
+        title: "Host memory low"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [0.1] } }]
+              refId: C
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Available host memory is below 10 percent"
+          runbook: host-memory.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/host-memory.md
+          __dashboardUid__: vba-infra
+          __panelId__: "2"
+        labels:
+          severity: critical
+
+      - uid: vba-host-disk
+        title: "Host disk low"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"}"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [0.15] } }]
+              refId: C
+        noDataState: Alerting
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "Free space on / is below 15 percent"
+          runbook: host-disk.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/host-disk.md
+          __dashboardUid__: vba-infra
+          __panelId__: "3"
+        labels:
+          severity: warning
+
+      - uid: vba-livekit-down
+        title: "LiveKit down"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "min(probe_success{job=\"livekit-signal\"} or up{job=\"livekit\"})"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [1] } }]
+              refId: C
+        noDataState: Alerting
+        execErrState: Alerting
+        for: 2m
+        annotations:
+          summary: "LiveKit signalling probe or scrape is down, or both have no data"
+          runbook: livekit-down.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/livekit-down.md
+          __dashboardUid__: vba-livekit
+          __panelId__: "2"
+        labels:
+          severity: critical
+
+      - uid: vba-cert-expiry
+        title: "Certificate expires soon"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "min by (job) ((probe_ssl_earliest_cert_expiry - time()) / 86400)"
+              instant: false
+              range: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [14] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 1h
+        annotations:
+          summary: "A TLS certificate expires in under 14 days"
+          runbook: cert-expiry.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/cert-expiry.md
+          __dashboardUid__: vba-infra
+          __panelId__: "10"
+        labels:
+          severity: warning
