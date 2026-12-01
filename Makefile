@@ -73,7 +73,7 @@ prod-nginx: ## server: install the nginx site, holding page and the ops login, t
 		pw=$$(openssl rand -hex 12); \
 		install -m 600 /dev/null $(OPS_SECRET); printf 'user=admin\npassword=%s\n' "$$pw" > $(OPS_SECRET); \
 		install -m 640 -o root -g www-data /dev/null /etc/nginx/voice-banking-agent.htpasswd; \
-		htpasswd -bB /etc/nginx/voice-banking-agent.htpasswd admin "$$pw" 2>/dev/null; \
+		printf '%s' "$$pw" | htpasswd -iB /etc/nginx/voice-banking-agent.htpasswd admin 2>/dev/null; \
 		echo "ops login (traces, status): user admin, password in $(OPS_SECRET)"; }
 	@# the repo's file has no TLS lines; once the certificate exists, put them back (and the redirect)
 	@if certbot certificates 2>/dev/null | grep -q 'Certificate Name: voice-banking-agent'; then \
