@@ -27,6 +27,24 @@ call_id: contextvars.ContextVar[str] = contextvars.ContextVar("call_id", default
 # inherit the context var (the media library's own logs) still carry the call id.
 process_call_id = ""
 
+
+def start_call(cid: str):
+    """Mark this task and process as serving call `cid`. Returns the async function that ends it.
+
+    The end only clears the process-wide id if it still names this call, so a late clear never wipes a newer one.
+    """
+    global process_call_id
+    call_id.set(cid)
+    process_call_id = cid  # one job per process
+
+    async def end() -> None:
+        global process_call_id
+        if process_call_id == cid:
+            process_call_id = ""
+
+    return end
+
+
 # Account numbers and phone numbers are long digit runs; card numbers never exist in full here.
 # Keep the last 4 digits so a support engineer can still match a log line to a customer.
 _LONG_DIGITS = re.compile(r"(?<!\d)(\d[\d ]{4,}\d)(\d{4})(?!\d)")

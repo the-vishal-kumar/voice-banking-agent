@@ -214,8 +214,7 @@ async def entrypoint(ctx: JobContext) -> None:
     # so only our spans (no caller content) leave the process.
     set_tracer_provider(TracerProvider())
     call_id = ctx.room.name
-    telemetry.call_id.set(call_id)
-    telemetry.process_call_id = call_id  # one job per process
+    ctx.add_shutdown_callback(telemetry.start_call(call_id))
 
     await ctx.connect()
     participant = await ctx.wait_for_participant()
