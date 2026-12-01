@@ -43,3 +43,11 @@ def test_favicon_is_empty_204():
     response = TestClient(app).get("/favicon.ico")
     assert response.status_code == 204
     assert response.content == b""
+
+
+@pytest.mark.parametrize("env", ["Production", " PRODUCTION ", "production"])
+def test_production_check_ignores_case_and_spaces(monkeypatch, env):
+    monkeypatch.setenv("ENV", env)
+    monkeypatch.setenv("CORE_BANK_TOKEN", EXAMPLE_SECRETS["CORE_BANK_TOKEN"])
+    with pytest.raises(RuntimeError, match="CORE_BANK_TOKEN"):
+        refuse_example_secrets()

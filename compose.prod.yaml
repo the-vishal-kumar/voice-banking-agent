@@ -1,0 +1,25 @@
+# Production overrides, used on the server through COMPOSE_FILE=compose.yaml:compose.prod.yaml in .env.
+#
+# LiveKit runs on the host network: publishing 10,000 UDP media ports through Docker is slow and fragile,
+# and callers must reach the server's public address directly. Its signalling port stays on 127.0.0.1
+# (bind_addresses) behind nginx; media and TURN ports are opened in ufw. The agent shares the host network
+# with it, so it reaches LiveKit, the core bank and Alloy on 127.0.0.1.
+services:
+  livekit:
+    command: --config /etc/livekit.yaml
+    network_mode: host
+    ports: !reset []
+    volumes:
+      - ./ops/livekit/livekit.prod.yaml:/etc/livekit.yaml:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro # TURN's certificate; `make prod-cert-hook` restarts LiveKit on renewal
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  agent:
+    network_mode: host
+    environment:
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      CORE_BANK_URL: http://127.0.0.1:8100
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://127.0.0.1:4318
+
+  alloy:
+    ports: ["127.0.0.1:12345:12345", "127.0.0.1:4318:4318"] # OTLP for the agent on the host network

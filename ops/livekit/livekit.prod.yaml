@@ -1,0 +1,20 @@
+# LiveKit in production (compose.prod.yaml). Keys come from LIVEKIT_KEYS in the environment, never from here.
+port: 7880 # signalling; nginx proxies wss://lk.phone-banking-agent.gyaan.fun to it
+bind_addresses: ["127.0.0.1"] # signalling never listens publicly; media below does
+rtc:
+  tcp_port: 7881 # media over TCP when a network blocks UDP
+  port_range_start: 50000
+  port_range_end: 60000
+  node_ip: 139.84.165.73 # advertised to callers; the server's public address
+  use_external_ip: false
+turn: # for callers behind firewalls that block everything but 443/3478
+  enabled: true
+  domain: turn.phone-banking-agent.gyaan.fun
+  tls_port: 5349
+  udp_port: 3478
+  external_tls: false
+  cert_file: /etc/letsencrypt/live/voice-banking-agent/fullchain.pem
+  key_file: /etc/letsencrypt/live/voice-banking-agent/privkey.pem
+logging:
+  level: info
+  json: true

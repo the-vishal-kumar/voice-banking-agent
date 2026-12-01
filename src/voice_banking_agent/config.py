@@ -15,7 +15,7 @@ EXAMPLE_SECRETS = {
 
 def refuse_example_secrets() -> None:
     """In production, stop the process if a secret still has its .env.example value (names it, never shows it)."""
-    if os.environ.get("ENV") != "production":
+    if os.environ.get("ENV", "").strip().lower() != "production":
         return
     for name, example in EXAMPLE_SECRETS.items():
         if os.environ.get(name) == example:

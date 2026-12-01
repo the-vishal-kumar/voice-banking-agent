@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
 
-.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert
+.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert prod-cert-hook
 
 help: ## list commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -12,7 +12,7 @@ env: ## create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
 
 check-secrets: env ## production only: refuse the example secrets from .env.example
-	@grep -qx 'ENV=production' .env || exit 0; \
+	@grep -qix 'ENV=production' .env || exit 0; \
 	for k in LIVEKIT_API_KEY LIVEKIT_API_SECRET CORE_BANK_TOKEN ADMIN_TOKEN POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD; do \
 		have=$$(grep "^$$k=" .env | tail -n1 | cut -d= -f2-); want=$$(grep "^$$k=" .env.example | cut -d= -f2-); \
 		[ "$$have" != "$$want" ] || { echo "$$k in .env still has its .env.example value (use openssl rand -hex 24)"; exit 1; }; \
@@ -78,9 +78,7 @@ HOSTS  := $(DOMAIN) lk.$(DOMAIN) turn.$(DOMAIN) grafana.$(DOMAIN) traces.$(DOMAI
 # app containers, and this password has no business there. bcrypt hash, readable only by root and nginx.
 OPS_SECRET := /root/.voice-banking-agent-ops-login
 
-prod-nginx: ## server: install the nginx site, holding page and the ops login, then reload
-	install -d /var/www/voice-banking-agent
-	install -m 644 ops/nginx/index.html /var/www/voice-banking-agent/index.html
+prod-nginx: ## server: install the nginx site and the ops login, then reload
 	install -m 644 ops/nginx/voice-banking-agent.conf /etc/nginx/sites-available/voice-banking-agent.conf
 	ln -sf /etc/nginx/sites-available/voice-banking-agent.conf /etc/nginx/sites-enabled/voice-banking-agent.conf
 	@test -f /etc/nginx/voice-banking-agent.htpasswd || { \
@@ -98,3 +96,10 @@ prod-nginx: ## server: install the nginx site, holding page and the ops login, t
 prod-cert: ## server: one Let's Encrypt certificate for every host, with the HTTPS redirect
 	certbot --nginx --non-interactive --agree-tos --register-unsafely-without-email --redirect \
 		--cert-name voice-banking-agent $(addprefix -d ,$(HOSTS))
+
+prod-cert-hook: ## server: restart LiveKit when certbot renews the certificate (TURN reads it at start)
+	install -d /etc/letsencrypt/renewal-hooks/deploy
+	printf '#!/bin/sh\ndocker restart voice-banking-agent-livekit-1 >/dev/null 2>&1 || true\n' \
+		> /etc/letsencrypt/renewal-hooks/deploy/voice-banking-agent-livekit.sh
+	chmod 755 /etc/letsencrypt/renewal-hooks/deploy/voice-banking-agent-livekit.sh
+
