@@ -198,8 +198,8 @@ services:
       GF_SMTP_HOST: ${SMTP_HOST:-}
       GF_SMTP_USER: ${SMTP_USER:-}
       GF_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:-alerts@localhost}
-      ALERT_EMAIL: ${ALERT_EMAIL:-alerts@localhost}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:-alerts@voice-banking-agent.local}
+      ALERT_EMAIL: ${ALERT_EMAIL:-alerts@voice-banking-agent.local}
     volumes:
       - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
