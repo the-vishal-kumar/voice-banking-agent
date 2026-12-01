@@ -18,7 +18,68 @@ otelcol.receiver.otlp "default" {
 otelcol.processor.batch "default" {
   output {
     metrics = [otelcol.exporter.prometheus.default.input]
-    traces  = [otelcol.exporter.otlp.tempo.input]
+    traces  = [otelcol.processor.attributes.scrub.input]
+  }
+}
+
+// Defence in depth: our spans never carry caller content, but if a library ever adds prompts, replies,
+// transcripts or tool arguments, they are deleted here before any span is stored.
+otelcol.processor.attributes "scrub" {
+  action {
+    pattern = "^(input|output)\\.value$"
+    action  = "delete"
+  }
+  action {
+    pattern = "^llm\\.(input|output)_messages\\..*"
+    action  = "delete"
+  }
+  action {
+    pattern = "^llm\\.prompts.*"
+    action  = "delete"
+  }
+  action {
+    pattern = "^gen_ai\\.(prompt|completion).*"
+    action  = "delete"
+  }
+  action {
+    pattern = ".*\\.arguments$"
+    action  = "delete"
+  }
+  action {
+    pattern = "^lk\\..*(transcript|text|content).*"
+    action  = "delete"
+  }
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input, otelcol.processor.filter.phoenix_only.input]
+  }
+}
+
+// Phoenix gets only the spans that describe LLM work (llm.request) and the call they belong to (voice.call).
+otelcol.processor.filter "phoenix_only" {
+  error_mode = "ignore"
+  traces {
+    span = ["attributes[\"openinference.span.kind\"] == nil"]
+  }
+  output {
+    traces = [otelcol.processor.transform.phoenix_project.input]
+  }
+}
+
+otelcol.processor.transform "phoenix_project" {
+  error_mode = "ignore"
+  trace_statements {
+    context    = "resource"
+    statements = ["set(attributes[\"openinference.project.name\"], \"voice-banking-agent\")"]
+  }
+  output {
+    traces = [otelcol.exporter.otlphttp.phoenix.input]
+  }
+}
+
+otelcol.exporter.otlphttp "phoenix" {
+  client {
+    endpoint = "http://phoenix:6006"
+    tls { insecure = true }
   }
 }
 
@@ -41,12 +102,194 @@ prometheus.remote_write "default" {
 prometheus.exporter.unix "host" {
   procfs_path = "/host/proc"
   sysfs_path  = "/host/sys"
+  rootfs_path = "/host/root" // disk figures from the host's filesystems, not this container's overlay
 }
 
 prometheus.scrape "host" {
   targets         = prometheus.exporter.unix.host.targets
+  forward_to      = [prometheus.relabel.host.receiver]
+  scrape_interval = "15s"
+}
+
+// The host disk is mountpoint "/" on a server. Docker Desktop's VM keeps its disk at /var/lib with an overlay
+// root, so locally that mount is reported as "/" (HOST_DISK_MOUNTPOINT; a no-op where no such mount exists).
+prometheus.relabel "host" {
+  rule {
+    source_labels = ["mountpoint"]
+    regex         = sys.env("HOST_DISK_MOUNTPOINT")
+    target_label  = "mountpoint"
+    replacement   = "/"
+  }
+  // the exporter's instance is Alloy's container id, new on every recreate: one stable name instead
+  rule {
+    target_label = "instance"
+    replacement  = "host"
+  }
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+// --- per-service memory, CPU and restarts, from the host's process table (no cAdvisor; see JOURNEY) -----
+// One group per service, matched on the command line; the first match wins, anything else isn't exported.
+prometheus.exporter.process "services" {
+  procfs_path = "/host/proc"
+  track_children = false
+
+  matcher {
+    name    = "agent-job"
+    cmdline = ["multiprocessing\\.forkserver|multiprocessing\\.spawn"]
+  }
+  matcher {
+    name    = "agent"
+    cmdline = ["voice_banking_agent\\.agent"]
+  }
+  matcher {
+    name    = "corebank"
+    cmdline = ["voice_banking_agent\\.corebank"]
+  }
+  matcher {
+    name    = "web"
+    cmdline = ["voice_banking_agent\\.web"]
+  }
+  matcher {
+    name    = "phoenix"
+    cmdline = ["phoenix\\.server"]
+  }
+  matcher {
+    name    = "postgres"
+    cmdline = ["^postgres"]
+  }
+  matcher {
+    name    = "livekit"
+    cmdline = ["livekit-server"]
+  }
+  matcher {
+    name    = "prometheus"
+    cmdline = ["^/bin/prometheus "]
+  }
+  matcher {
+    name    = "loki"
+    cmdline = ["^/usr/bin/loki "]
+  }
+  matcher {
+    name    = "tempo"
+    cmdline = ["^/tempo "]
+  }
+  matcher {
+    name    = "alloy"
+    cmdline = ["^/bin/alloy "]
+  }
+  matcher {
+    name    = "grafana"
+    cmdline = ["^grafana server"]
+  }
+  matcher {
+    name    = "uptime"
+    cmdline = ["server/server\\.js"]
+  }
+}
+
+prometheus.scrape "services" {
+  targets         = prometheus.exporter.process.services.targets
+  forward_to      = [prometheus.relabel.host.receiver]
+  scrape_interval = "15s"
+}
+
+// --- the voice agent and LiveKit, scraped -----------------------------------------------------------------
+// The agent's worker serves every job process's counters on :9464 (Prometheus multiprocess mode).
+prometheus.scrape "agent" {
+  job_name        = "agent"
+  targets         = [{"__address__" = sys.env("AGENT_METRICS_ADDR")}]
+  forward_to      = [prometheus.relabel.agent.receiver]
+  scrape_interval = "15s"
+}
+
+// lk_agents_worker_load carries a per-process label: dropped before it is stored.
+prometheus.relabel "agent" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "lk_agents_worker_load"
+    action        = "drop"
+  }
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+// An empty LIVEKIT_METRICS_ADDR leaves no target, so there is no up{job="livekit"} series at all (rollback).
+discovery.relabel "livekit" {
+  targets = [{"__address__" = sys.env("LIVEKIT_METRICS_ADDR")}]
+  rule {
+    source_labels = ["__address__"]
+    regex         = ".+"
+    action        = "keep"
+  }
+}
+
+prometheus.scrape "livekit" {
+  job_name        = "livekit"
+  targets         = discovery.relabel.livekit.output
   forward_to      = [prometheus.remote_write.default.receiver]
   scrape_interval = "15s"
+}
+
+// --- probes: health endpoints and certificates ------------------------------------------------------------
+prometheus.exporter.blackbox "probes" {
+  config = "{ modules: { http_2xx: { prober: http, timeout: 5s } } }"
+
+  target {
+    name    = "corebank-health"
+    address = sys.env("PROBE_COREBANK_URL")
+    module  = "http_2xx"
+  }
+  target {
+    name    = "web-health"
+    address = sys.env("PROBE_WEB_URL")
+    module  = "http_2xx"
+  }
+  target {
+    name    = "livekit-signal"
+    address = sys.env("LIVEKIT_PROBE_URL")
+    module  = "http_2xx"
+  }
+  target {
+    name    = "grafana-health"
+    address = sys.env("PROBE_GRAFANA_URL")
+    module  = "http_2xx"
+  }
+  target {
+    name    = "cert-site"
+    address = "https://phone-banking-agent.gyaan.fun/"
+    module  = "http_2xx"
+  }
+  target {
+    name    = "cert-lk"
+    address = "https://lk.phone-banking-agent.gyaan.fun/"
+    module  = "http_2xx"
+  }
+  target {
+    name    = "cert-grafana"
+    address = "https://grafana.phone-banking-agent.gyaan.fun/api/health"
+    module  = "http_2xx"
+  }
+  target {
+    name    = "cert-status"
+    address = "https://status.phone-banking-agent.gyaan.fun/status/vaani"
+    module  = "http_2xx"
+  }
+}
+
+prometheus.scrape "probes" {
+  targets         = prometheus.exporter.blackbox.probes.targets
+  forward_to      = [prometheus.relabel.probes.receiver]
+  scrape_interval = "30s"
+}
+
+// The exporter names each job "integrations/blackbox/<target>": keep just the target name as job.
+prometheus.relabel "probes" {
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/blackbox/(.+)"
+    target_label  = "job"
+  }
+  forward_to = [prometheus.remote_write.default.receiver]
 }
 
 // --- container logs ------------------------------------------------------------------------------------

@@ -18,10 +18,16 @@ services:
       # LiveKit when certbot renews it
       - /etc/letsencrypt/live/voice-banking-agent:/etc/letsencrypt/live/voice-banking-agent:ro
       - /etc/letsencrypt/archive/voice-banking-agent:/etc/letsencrypt/archive/voice-banking-agent:ro
-    deploy: { resources: { limits: { memory: 512m } } }
+    deploy: { resources: { limits: { memory: 320m } } }
 
   agent:
     network_mode: !reset null
     networks: [default]
     environment:
       LIVEKIT_URL: wss://lk.phone-banking-agent.gyaan.fun
+
+# A fixed subnet: LiveKit (host network) binds its metrics port on this gateway so Alloy can reach it.
+networks:
+  default:
+    ipam:
+      config: [{ subnet: 172.30.0.0/24, gateway: 172.30.0.1 }]

@@ -28,6 +28,7 @@ ufw allow 3478/udp comment 'livekit turn udp' >/dev/null
 ufw allow 5349/tcp comment 'livekit turn tls' >/dev/null
 ufw allow 50000:60000/udp comment 'livekit webrtc media' >/dev/null
 ufw allow 30000:40000/udp comment 'livekit turn relay' >/dev/null
+ufw allow from 172.30.0.0/24 to 172.30.0.1 port 6789 proto tcp comment 'livekit metrics to alloy' >/dev/null # project network only (compose.prod.yaml)
 ufw --force enable >/dev/null
 ufw status numbered
 
