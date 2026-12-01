@@ -76,9 +76,9 @@ otelcol.processor.transform "phoenix_project" {
   }
 }
 
-// Phoenix requires sign-in; the admin secret is its documented bearer token for collectors.
+// Phoenix requires sign-in; Alloy has its own system API key (make phoenix-key), not the admin secret.
 otelcol.auth.bearer "phoenix" {
-  token = sys.env("PHOENIX_ADMIN_SECRET")
+  token = sys.env("PHOENIX_INGEST_API_KEY")
 }
 
 otelcol.exporter.otlphttp "phoenix" {

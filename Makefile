@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
 
-.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear fault-traffic uptime-provision uptime-check prune prod-nginx prod-cert prod-cert-hook
+.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear fault-traffic phoenix-key uptime-provision uptime-check prune prod-nginx prod-cert prod-cert-hook
 
 help: ## list commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -25,6 +25,7 @@ up: env check-secrets ## build and start everything, then seed the bank if it's 
 	$(COMPOSE) up -d --wait
 	@$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -tAc "SELECT to_regclass('customers')" | grep -q customers \
 		|| $(MAKE) seed
+	@$(MAKE) --no-print-directory phoenix-key # Alloy's own Phoenix key, created on first run
 	@echo "call page  http://localhost:8200"
 	@echo "core bank  http://localhost:8100/docs"
 	@echo "grafana    http://localhost:3300  (admin / GRAFANA_ADMIN_PASSWORD)"
@@ -73,6 +74,15 @@ fault-traffic: ## drill: 30 core-bank lookups a minute for 5 minutes (pairs with
 	@tok=$$(grep ^CORE_BANK_TOKEN .env | cut -d= -f2); for i in $$(seq 150); do \
 		curl -s -o /dev/null -w '%{http_code} ' -X POST localhost:8100/v1/customers/lookup -H "Authorization: Bearer $$tok" \
 			-H 'content-type: application/json' -d '{"phone":"+910000000000"}'; sleep 2; done; echo
+
+phoenix-key: ## create Alloy's Phoenix ingest key once and store it in .env (never shown)
+	@if grep -q '^PHOENIX_INGEST_API_KEY=.' .env; then echo "PHOENIX_INGEST_API_KEY already set"; else \
+		$(COMPOSE) build -q corebank || exit 1; \
+		key=$$($(COMPOSE) run --rm -T --no-deps phoenix-key 2>/dev/null | tail -n 1); \
+		echo "$$key" | grep -Eqx '[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' \
+			|| { echo "phoenix-key: Phoenix returned no key"; exit 1; }; \
+		printf '\nPHOENIX_INGEST_API_KEY=%s\n' "$$key" >> .env && echo "PHOENIX_INGEST_API_KEY added to .env" \
+		&& $(COMPOSE) up -d alloy; fi
 
 uptime-provision: ## status page and monitors written into Kuma's database (safe to re-run)
 	$(COMPOSE) up -d --wait uptime

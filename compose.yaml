@@ -135,7 +135,8 @@ services:
     # server .env. An empty LIVEKIT_METRICS_ADDR turns the LiveKit scrape off (rollback, see dev notes).
     environment:
       GOMEMLIMIT: 240MiB
-      PHOENIX_ADMIN_SECRET: ${PHOENIX_ADMIN_SECRET:?set PHOENIX_ADMIN_SECRET in .env} # bearer token for Phoenix
+      # Phoenix system API key for span delivery, created by `make phoenix-key`; empty until then
+      PHOENIX_INGEST_API_KEY: ${PHOENIX_INGEST_API_KEY:-}
       AGENT_METRICS_ADDR: ${AGENT_METRICS_ADDR:-livekit:9464}
       LIVEKIT_METRICS_ADDR: ${LIVEKIT_METRICS_ADDR-livekit:6789}
       PROBE_COREBANK_URL: ${PROBE_COREBANK_URL:-http://corebank:8100/healthz}
@@ -220,7 +221,8 @@ services:
     environment:
       PHOENIX_WORKING_DIR: /phoenix
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: 14
-      # sign-in stays on (Phoenix's default off loopback); Alloy authenticates with the admin secret
+      # sign-in required, set explicitly. Alloy uses its own ingest key (make phoenix-key), never the admin secret.
+      PHOENIX_ENABLE_AUTH: "true"
       PHOENIX_SECRET: ${PHOENIX_SECRET:?set PHOENIX_SECRET in .env}
       PHOENIX_ADMIN_SECRET: ${PHOENIX_ADMIN_SECRET:?set PHOENIX_ADMIN_SECRET in .env}
     volumes: [phoenixdata:/phoenix]
@@ -236,6 +238,14 @@ services:
     ports: ["127.0.0.1:3311:3001"]
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 160m } } }
+
+  # One-shot: creates Phoenix's ingest key for Alloy and writes it to stdout (`make phoenix-key` stores it in .env)
+  phoenix-key:
+    <<: *app
+    command: python -m voice_banking_agent.ops.phoenix_key
+    depends_on: !reset []
+    restart: "no"
+    profiles: [tools]
 
   # One-shot: writes the status page and monitors into Kuma's SQLite file while Kuma is stopped.
   # `make uptime-provision`. As uid 1000, the owner Kuma gives its data files, so ownership never changes.
