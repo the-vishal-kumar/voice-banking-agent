@@ -17,4 +17,5 @@ FROM base AS test
 USER root
 RUN uv sync --frozen
 COPY tests ./tests
+COPY .env.example ./
 USER app

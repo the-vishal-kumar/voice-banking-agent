@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
 
-.PHONY: help env up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert
+.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert
 
 help: ## list commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -11,7 +11,14 @@ help: ## list commands
 env: ## create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
 
-up: env ## build and start everything, then seed the bank if it's empty
+check-secrets: env ## production only: refuse the example secrets from .env.example
+	@grep -qx 'ENV=production' .env || exit 0; \
+	for k in LIVEKIT_API_KEY LIVEKIT_API_SECRET CORE_BANK_TOKEN ADMIN_TOKEN POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD; do \
+		have=$$(grep "^$$k=" .env | tail -n1 | cut -d= -f2-); want=$$(grep "^$$k=" .env.example | cut -d= -f2-); \
+		[ "$$have" != "$$want" ] || { echo "$$k in .env still has its .env.example value (use openssl rand -hex 24)"; exit 1; }; \
+	done
+
+up: env check-secrets ## build and start everything, then seed the bank if it's empty
 	$(COMPOSE) up -d --build --wait
 	@$(COMPOSE) exec -T db psql -U voice_banking_agent -d voice_banking_agent -tAc "SELECT to_regclass('customers')" | grep -q customers \
 		|| $(MAKE) seed

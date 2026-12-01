@@ -32,6 +32,7 @@ from pydantic import Field
 from voice_banking_agent import telemetry
 from voice_banking_agent.agent.auth import TOOLS_BY_STATE, Call, State
 from voice_banking_agent.agent.bank import Bank
+from voice_banking_agent.config import refuse_example_secrets
 
 log = logging.getLogger("voice_banking_agent.agent")
 
@@ -251,4 +252,5 @@ async def entrypoint(ctx: JobContext) -> None:
 
 
 def run() -> None:
+    refuse_example_secrets()
     cli.run_app(server)

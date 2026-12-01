@@ -7,14 +7,16 @@ from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel
 
 from voice_banking_agent import telemetry
+from voice_banking_agent.config import refuse_example_secrets
 from voice_banking_agent.seed.generate import DEMO_CALLERS
 
+refuse_example_secrets()
 telemetry.setup("web")
 log = logging.getLogger("web")
 
@@ -52,6 +54,11 @@ class TokenRequest(BaseModel):
 @app.get("/")
 def index():
     return FileResponse(INDEX, media_type="text/html", headers={"Content-Security-Policy": CSP})
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)  # no icon: answer quietly instead of logging a 404 per page load
 
 
 @app.get("/callers")

@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 
 from faker import Faker
 
+from voice_banking_agent.config import refuse_example_secrets
+
 IST = ZoneInfo("Asia/Kolkata")
 IFSC_BRANCHES = ["GYAN0000101", "GYAN0000214", "GYAN0000377", "GYAN0000452", "GYAN0000598"]
 HISTORY_DAYS = 180
@@ -481,6 +483,7 @@ def load(conninfo: str, bank: Bank) -> dict[str, int]:
 
 
 def main() -> None:
+    refuse_example_secrets()
     seed = int(os.environ.get("SEED", "42"))
     as_of = (
         dt.date.fromisoformat(os.environ["SEED_AS_OF"]) if os.environ.get("SEED_AS_OF") else dt.datetime.now(IST).date()

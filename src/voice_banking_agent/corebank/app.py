@@ -27,8 +27,10 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 from voice_banking_agent import telemetry
+from voice_banking_agent.config import refuse_example_secrets
 from voice_banking_agent.corebank import faults
 
+refuse_example_secrets()
 telemetry.setup("corebank")
 log = logging.getLogger("corebank")
 PsycopgInstrumentor().instrument()
