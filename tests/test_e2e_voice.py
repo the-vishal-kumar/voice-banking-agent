@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 AARAV, AARAV_DOB = "+915000000001", "1990-04-12"
-WEB = "http://localhost:8200"
+WEB = os.environ.get("E2E_WEB_URL", "http://localhost:8200")
 CORE_BANK = os.environ.get("E2E_CORE_BANK_URL", "http://localhost:8100")
 RATE = 16000
 UNIT_ALIASES = {"lac": "lakh", "lack": "lakh", "lakhs": "lakh", "lacs": "lakh", "rupee": "rupees", "paisa": "paise"}

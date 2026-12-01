@@ -2,8 +2,11 @@
 #
 # LiveKit runs on the host network: publishing 10,000 UDP media ports through Docker is slow and fragile,
 # and callers must reach the server's public address directly. Its signalling port stays on 127.0.0.1
-# (bind_addresses) behind nginx; media and TURN ports are opened in ufw. The agent shares the host network
-# with it, so it reaches LiveKit, the core bank and Alloy on 127.0.0.1.
+# (bind_addresses) behind nginx; media and TURN ports are opened in ufw.
+#
+# The agent does NOT share the host network (it would reach every 127.0.0.1-only service on the box). It
+# stays on the project network and reaches LiveKit the way a caller does: signalling through nginx at
+# wss://lk..., media to the public address.
 services:
   livekit:
     command: --config /etc/livekit.yaml
@@ -11,15 +14,14 @@ services:
     ports: !reset []
     volumes:
       - ./ops/livekit/livekit.prod.yaml:/etc/livekit.yaml:ro
-      - /etc/letsencrypt:/etc/letsencrypt:ro # TURN's certificate; `make prod-cert-hook` restarts LiveKit on renewal
+      # only this site's certificate (live/ holds symlinks into archive/); `make prod-cert-hook` restarts
+      # LiveKit when certbot renews it
+      - /etc/letsencrypt/live/voice-banking-agent:/etc/letsencrypt/live/voice-banking-agent:ro
+      - /etc/letsencrypt/archive/voice-banking-agent:/etc/letsencrypt/archive/voice-banking-agent:ro
     deploy: { resources: { limits: { memory: 512m } } }
 
   agent:
-    network_mode: host
+    network_mode: !reset null
+    networks: [default]
     environment:
-      LIVEKIT_URL: ws://127.0.0.1:7880
-      CORE_BANK_URL: http://127.0.0.1:8100
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://127.0.0.1:4318
-
-  alloy:
-    ports: ["127.0.0.1:12345:12345", "127.0.0.1:4318:4318"] # OTLP for the agent on the host network
+      LIVEKIT_URL: wss://lk.phone-banking-agent.gyaan.fun
