@@ -232,10 +232,10 @@ services:
     deploy: { resources: { limits: { memory: 160m } } }
 
   # One-shot: writes the status page and monitors into Kuma's SQLite file while Kuma is stopped.
-  # `make uptime-provision`. Root, because kuma.db belongs to Kuma's root user.
+  # `make uptime-provision`. As uid 1000, the owner Kuma gives its data files, so ownership never changes.
   uptime-provision:
     <<: *app
-    user: "0:0"
+    user: "1000:1000"
     command: python -m voice_banking_agent.ops.uptime_provision /data/kuma.db
     volumes: [uptimedata:/data]
     environment:

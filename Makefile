@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
 
-.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear prune prod-nginx prod-cert prod-cert-hook
+.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e fault-slow fault-clear fault-traffic uptime-provision uptime-check prune prod-nginx prod-cert prod-cert-hook
 
 help: ## list commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -66,6 +66,20 @@ fault-slow: ## drill: make core-bank transactions 1.5 s slow (make fault-slow t=
 
 fault-clear: ## clear every injected fault
 	curl -s -X DELETE localhost:8100/admin/faults -H "Authorization: Bearer $$(grep ^ADMIN_TOKEN .env | cut -d= -f2)"; echo
+
+fault-traffic: ## drill: 30 core-bank lookups a minute for 5 minutes (pairs with an error fault for the error-rate alert)
+	@tok=$$(grep ^CORE_BANK_TOKEN .env | cut -d= -f2); for i in $$(seq 150); do \
+		curl -s -o /dev/null -w '%{http_code} ' -X POST localhost:8100/v1/customers/lookup -H "Authorization: Bearer $$tok" \
+			-H 'content-type: application/json' -d '{"phone":"+910000000000"}'; sleep 2; done; echo
+
+uptime-provision: ## status page and monitors written into Kuma's database (safe to re-run)
+	$(COMPOSE) up -d --wait uptime
+	$(COMPOSE) stop uptime # Kuma holds its SQLite file open; write only while it is stopped
+	$(COMPOSE) run --rm --no-deps uptime-provision
+	$(COMPOSE) start uptime
+
+uptime-check: ## the public status page lists 5 monitors, all up (make uptime-check url=https://status...)
+	uv run python -m voice_banking_agent.ops.uptime_check $(or $(url),http://localhost:3311)
 
 prune: ## remove this project's unused images and the build cache (never volumes)
 	docker image prune -af --filter label=project=voice-banking-agent
