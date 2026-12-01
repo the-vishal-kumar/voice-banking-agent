@@ -2,6 +2,41 @@
 
 A running log, newest at the bottom: what we did, in what order, what we decided and why, and what went wrong. Each decision has a full record in [decisions/](decisions/). Times are IST.
 
+## Paths that didn't work
+
+Every approach we tried and dropped, why, and what replaced it. One row per dead end, added when it happens; the day-by-day story below has the detail.
+
+| When | What we tried | Why it didn't work | What we did instead |
+|---|---|---|---|
+| 1 Dec | Langfuse, self-hosted, for LLM traces | Its documented minimum is ClickHouse at 8 GiB plus about 10 GiB for its other parts | Arize Phoenix: one container, speaks OpenTelemetry ([decision 3](decisions/0003-observability-stack.md)) |
+| 1 Dec | Phone-number lookup as `GET /customers/by-phone/{phone}` | The number would sit in every URL, access log and trace | `POST /v1/customers/lookup` with the number in the body |
+| 1 Dec | Request logs written by our own middleware | The tracing middleware was registered first, so it wrapped *inside* ours: logs had no `trace_id` | Register tracing last, so it wraps everything |
+| 1 Dec | Leaving uvicorn's own log handlers alone | Its startup and error lines came out as plain text, not JSON | Route uvicorn's loggers through the same JSON formatter |
+| 1 Dec | Loki's Docker discovery at its default 1-minute refresh | A freshly restarted container's first lines were missed | Refresh every 10 s |
+| 1 Dec | Running tests inside the app image as the app user | `uv` couldn't create its cache directory (permission denied) | A separate `test` build target with the dev tools baked in |
+| 1 Dec | Service token checked against `os.environ.get(..., "")` | An unset token meant a bare `Bearer ` header passed (found by security review) | Refuse to start unless both secrets are set (16+ chars) |
+| 1 Dec | Service token as the only gate on customer data | Any customer id, wrong or injected, could be read with it | A signed session from `/verify`, bound to that customer and call, required on every customer route |
+| 1 Dec | Docker socket mounted into the log collector | Root on the host if the collector were compromised | A read-only socket proxy |
+| 1 Dec | Socket proxy with only container reads allowed | Log discovery also needs to list networks, and failed | Allow network reads too (still read-only) |
+| 1 Dec | Socket proxy on the shared network | The core-bank container could reach it, and container details include other containers' secrets | A private network that only the collector joins |
+| 1 Dec | Gemini free tier as the LLM fallback | Cut hard during 2026 (as low as 20 requests a day on some models); a fallback that runs out mid-demo isn't one | An existing prepaid OpenAI key, called only when Groq refuses |
+| 1 Dec | Deploying on the existing Vultr box beside other sites | 1 vCPU and about 1 GB free; the full stack needs about 4 GB | See the next rows, then a separate 4 GB Vultr instance |
+| 1 Dec | The AWS command line already set up on the build machine | It's signed in to an employer's account; personal projects never use it | Not used at all |
+| 1 Dec | A 4 GB instance on the personal AWS account | No credits and an expired 12-month free tier: about ₹920 for 4 days | Not used |
+| 1 Dec | AWS's new free plan | Credits last up to 6 months; the demo is meant to stay up for good | Not used |
+| 1 Dec | AWS's free micro instance | 1 GB, smaller than the Vultr box | Not used |
+| 1 Dec | Oracle Always Free (Arm) | Big enough, but idle free servers can be reclaimed, and setup needs a new account | Kept as a forever-free option for later |
+| 1 Dec | Vultr box + Grafana Cloud's free tier for telemetry | Would fit, but nothing self-hosted in production | Chose a separate 4 GB Vultr instance, everything self-hosted |
+| 1 Dec | Vultr `vc2-2c-4gb` in Mumbai, then Bangalore | Plan not available in either region | Delhi NCR |
+| 1 Dec | Selecting an SSH key while creating the server | The Vultr account had no keys saved | Added the public half of the existing key as `vishal-pem` |
+| 1 Dec | Subdomain `phone-banking.gyaan.fun` | Renamed on request after the records were made | `phone-banking-agent.gyaan.fun`; the six records renamed in place |
+| 1 Dec | Development names as `vaani` | Confusing next to the repo name; Vaani is the caller-facing name | Everything dev-side is `voice-banking-agent` / `voice_banking_agent` |
+| 1 Dec | Uptime Kuma reachable on its host straight after deploy | Its first visitor creates the admin account (found by security review) | Behind the ops login; checked it was still unclaimed |
+| 1 Dec | Ops password appended to `.env`, MD5 (apr1) hash, passed on the command line | `.env` is loaded into the app containers; weak hash; visible in the process list | Root-only file outside the project, bcrypt, password on stdin |
+| 1 Dec | Re-installing the repo's nginx file after certbot | certbot writes its TLS lines into the installed file, so a reinstall would drop HTTPS | `make prod-nginx` re-applies the certificate after copying |
+| 1 Dec | Provider keys only in the laptop's `.env` | The server's copy was still empty (all three providers returned 401) | Copied the three lines over SSH without printing them; re-tested from the server |
+| 1 Dec | Pinning `livekit-api` 2.0.1 next to LiveKit Agents 1.9.0 | Agents 1.9.0 requires `livekit-api` below 2 | Pin a 1.x release |
+
 ## Tue 1 Dec 2026
 
 **The brief.** One line: "Build a Voice AI Banking Customer Support Agent." The assignment is graded on engineering quality, architecture, product thinking, documentation and ownership, and the interview rounds after it dig into tradeoffs, production debugging from logs and metrics, and leadership. So the plan optimises for a system that's easy to inspect, not only one that demos well. Deadline: Thu 3 Dec, 23:59.
