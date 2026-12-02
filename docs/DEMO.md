@@ -80,7 +80,7 @@ Variant: ask "What were my last few card spends?" first, then "Please dispute th
 
 ## 5. Home loan EMI: Meera Iyer (Hindi profile)
 
-Shows: due dates spoken relative to today ("that's in three days"); a Hindi-profile caller gets the multilingual speech model. Vaani replies in English (Deepgram has no Hindi voice yet).
+Shows: due dates spoken relative to today ("that's in three days"), answered in code (no LLM request); a Hindi-profile caller gets the multilingual speech model. Vaani replies in English (Deepgram has no Hindi voice yet).
 
 | Speaker | Line |
 |---|---|

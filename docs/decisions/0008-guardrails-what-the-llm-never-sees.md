@@ -43,7 +43,8 @@ We don't mask the transcript on the call page. The page shows the caller their o
 - **Guardrail turns and the preemptive request.** The injection and money-movement check ran only after the turn ended, so the framework's preemptive request had already carried the text to the LLM. `llm_node` now drops such a turn too, so no request is made.
 - **FAQ grounding** runs only on the reply to the search's own output, never on a later reply.
 - **Known limit.** A preemptive reply that completes and is then discarded still passes the reply checks, so it can count an event for a reply nobody heard.
-- **Disputes in code.** A plain dispute request is found and confirmed in code, and a bank write needs a word that only means yes; a bare "ok" or "ji" is asked again.
+- **Disputes in code.** A plain dispute request is found and confirmed in code, and a bank write needs a word that only means yes; a bare "ok" or "ji" is asked again. A plain due-date question is answered in code too (3 Dec), so the LLM cannot refuse a caller's own EMI question.
+- **Her own words are never the yes (3 Dec).** A yes said before any of the question was played gets the question again, and Vaani's own question coming back through the caller's microphone is taken off before the yes-or-no check; a refusal or a question anywhere in the turn still wins.
 
 ## Revised 2 Dec 2026 (QA round 2)
 - **A negation is a no.** "That's not correct" and "I didn't confirm" hold a yes word, and they blocked a card and raised a ticket. Any negation in the turn (not, n't, never, nahi, mat) now makes it a no, for bank writes and for the date read-back (where it re-asks and spends no attempt; decided by the orchestrator).
