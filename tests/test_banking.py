@@ -2167,3 +2167,39 @@ def test_polish_heard_ask_reads_what_the_question_played():
     assert agent_main.heard_ask(call) == ""  # cut before any of it played
     call.pending = None
     assert agent_main.heard_ask(call) is None
+
+
+# QA polish round, MUST 3: a plain due-date question is answered in code, never refused by a fallback LLM
+@pytest.mark.parametrize(
+    ("said", "which"),
+    [
+        ("When is my home loan EMI due?", "loan"),
+        ("when is my credit card bill due", "credit_card"),
+        ("What is my EMI due date?", "loan"),
+        ("When is my car loan EMI due and my card bill?", "all"),
+    ],
+)
+def test_polish_a_due_date_question_is_routed(said, which):
+    from voice_banking_agent.agent.auth import due_question
+
+    assert due_question(said) == which
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "What happens if I miss my EMI due date?", "Will I be charged a late fee if my EMI is due?",
+        "when did I pay my bill", "what is my balance", "is the EMI interest due monthly",
+    ],
+)  # fmt: skip
+def test_polish_a_question_about_fees_or_late_payment_is_not_routed(said):
+    from voice_banking_agent.agent.auth import due_question
+
+    assert due_question(said) is None
+
+
+def test_polish_meeras_emi_question_reads_the_due_date_in_code():
+    c = Caller(meera())
+    line = run(c.call.route("When is my home loan EMI due?"))
+    assert line.startswith("Your home loan EMI of thirty-eight thousand, five hundred rupees")
+    assert c.call.intents == ["due_dates"]

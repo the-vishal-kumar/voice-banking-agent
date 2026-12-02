@@ -5,7 +5,7 @@ One short call per use case Vaani supports, written to be spoken on https://phon
 ## Before recording
 
 - **Reseed the bank first.** Priya's card block and Rohan's and Arjun's disputes change the bank, and a second take hears "already blocked" or "already an open dispute". On the server: `cd /root/voice-banking-agent && make seed` (it also runs every day at 04:00 IST).
-- **Audio takes:** `make demo-record` (`DEMO_SCRIPT=3` for one script, `WEB_URL=http://localhost:8200` for a local stack) plays scripts 1 to 9 as the caller and saves both sides as audio plus a transcript in `demo/recordings/`. It does not reseed, so run `make seed` first (and again before a second take of 2, 3 or 4).
+- **Audio takes:** `make demo-record` (`DEMO_SCRIPT=3` for one script; `WEB_URL` defaults to the production site, so pass `WEB_URL=http://localhost:8200` for a local stack) plays scripts 1 to 9 as the caller and saves both sides as audio plus a transcript in `demo/recordings/`. It does not reseed, so run `make seed` first (and again before a second take of 2, 3 or 4).
 - **Headphones on.** Without them Vaani hears herself through the microphone and stops mid-sentence.
 - **Let her finish.** Answer a confirmation question after she has asked it ("…Please say yes or no."). A yes said before she starts makes her ask again, and one said over her can be lost or mixed with her own voice.
 - **Say the date of birth naturally**, in one go: "the twelfth of April, nineteen ninety" or "12 April 1990".
@@ -26,9 +26,9 @@ Shows: date-of-birth check in code, facts spoken from code templates (lakh and c
 | You | The twelfth of April, nineteen ninety. |
 | Vaani | Thank you, Aarav, you're verified. How can I help you today? |
 | You | What's my balance? |
-| Vaani | Reads the savings balance in rupees and paise, in lakh. |
+| Vaani | Reads the salary account balance in rupees and paise, in lakh. |
 | You | And what were my last few spends? |
-| Vaani | "Here are your last … transactions on your savings account ending …", then each one with merchant, amount and date. |
+| Vaani | "Here are your last … transactions on your salary account ending …", then each one with merchant, amount and date. |
 | You | Thank you, that's all. |
 
 Point at: the "Verified" line in the call summary; the amounts spoken in words, never digit strings.

@@ -289,6 +289,27 @@ def unecho(text: str, line: str) -> str:
     return " ".join(tokens[run:])
 
 
+# A plain due-date question is answered in code (QA polish round, 3 Dec): with Groq's daily tokens spent, the fallback
+# LLM refused or searched the policies for "When is my home loan EMI due?" in 2 of 5 voice calls. Only a "when ...
+# due" or "due date" question about an EMI, loan, bill or card; anything about fees, late or missed payments goes on.
+_DUE = re.compile(
+    r"\bwhen\b.{0,40}\b(?:emi|emis|bill|bills|installment|payment)\b.{0,20}\bdue\b"
+    r"|\b(?:when|what)\b.{0,40}\bdue dates?\b",
+    re.I,
+)
+_DUE_ABOUT = _words("emi", "emis", "loan", "loans", "bill", "bills", "card", "installment", "payment")
+_DUE_NOT = _words("fee", "fees", "penalty", "interest", "late", "miss", "missed", "if", "happens", "charge", "charged")
+
+
+def due_question(text: str) -> str | None:
+    """credit_card, loan or all for a plain due-date question, else None (the LLM answers)."""
+    if not _DUE.search(text) or not _DUE_ABOUT.search(text) or _DUE_NOT.search(text):
+        return None
+    card = re.search(r"\b(?:credit card|card bill|card|bill)\b", text, re.I)
+    loan = re.search(r"\b(?:loan|emi|emis)\b", text, re.I)
+    return "all" if bool(card) == bool(loan) else "credit_card" if card else "loan"
+
+
 def dispute_cue(text: str) -> str | None:
     """duplicate, unrecognised or None: a plain dispute request that code can route without the LLM."""
     text = text.replace("’", "'")
@@ -921,10 +942,14 @@ class Call:
         return self._ask_dispute(found, reason)
 
     async def route(self, text: str) -> str | None:
-        """A plain dispute request from a verified caller, handled in code: find the spend(s) the way
-        raise_dispute does and ask for a yes. None (the LLM answers) when nothing matches or anything is pending."""
+        """A plain due-date question or dispute request from a verified caller, handled in code: the due dates are read
+        out; for a dispute the spend(s) are found the way raise_dispute does and a yes is asked for. None (the LLM
+        answers) when nothing matches or anything is pending."""
         if self.state is not State.VERIFIED or self.session is None or self.pending is not None:
             return None
+        if (which := due_question(text)) is not None:
+            telemetry.log(log, logging.INFO, "due dates routed", which=which)
+            return await self.due_dates(which)
         picked = self._picked(text)
         if picked is not None:
             telemetry.log(log, logging.INFO, "dispute routed", reason="position", spends=1)

@@ -123,7 +123,7 @@ function showFacts() {
   $("f-scenario").parentElement.hidden = !(c && c.scenario);
   $("f-language").parentElement.hidden = !(c && c.language);
 }
-const fmtDate = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const fmtDate = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).replace("Sept", "Sep");
 async function loadCallers() {
   try {
     const res = await fetch("/callers");
