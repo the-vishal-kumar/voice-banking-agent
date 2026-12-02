@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 from typing import Annotated
@@ -159,8 +160,8 @@ class Vaani(Agent):
 
 QUIET_FINALISE_EVERY_S = 0.5  # at most this long between a finalise and the caller's first word
 QUIET_FOR_S = 0.3  # the line has been quiet this long, so a finalise never cuts a word
-QUIET_RATIO = 0.1  # quiet = peak under a tenth of the loudest peak heard on this call ...
-QUIET_FLOOR = 300  # ... and never under this (about -40 dBFS), so line noise before the first word still counts
+QUIET_RATIO = 0.1  # quiet = loudness (RMS) under a tenth of the loudest heard on this call ...
+QUIET_FLOOR = 300  # ... and never under this (about -40 dBFS RMS), so line noise before the first word still counts
 
 
 async def _finalise_in_quiet(audio, session):
@@ -174,9 +175,9 @@ async def _finalise_in_quiet(audio, session):
     async for frame in audio:
         now = time.monotonic()
         data = frame.data
-        peak = max(max(data), -min(data)) if len(data) else 0
-        loudest = max(loudest, peak)
-        quiet_since = (quiet_since or now) if peak < max(QUIET_FLOOR, QUIET_RATIO * loudest) else None
+        level = math.sqrt(sum(x * x for x in data) / len(data)) if len(data) else 0.0
+        loudest = max(loudest, level)
+        quiet_since = (quiet_since or now) if level < max(QUIET_FLOOR, QUIET_RATIO * loudest) else None
         if (
             quiet_since is not None
             and now - quiet_since >= QUIET_FOR_S

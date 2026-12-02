@@ -793,7 +793,7 @@ def test_finalise_only_in_quiet_at_most_once_a_second(monkeypatch):
 
 
 def test_finalise_counts_line_noise_before_the_first_word_as_quiet(monkeypatch):
-    """Before the caller has said anything, a noisy line (peak 150, about -47 dBFS) is still quiet."""
+    """Before the caller has said anything, a noisy line (peaks to 350, about -40 dBFS) is still quiet."""
     from types import SimpleNamespace
 
     from livekit import rtc
