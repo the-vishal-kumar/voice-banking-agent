@@ -79,9 +79,11 @@ Concurrency is sized for the busy hour. Busy-hour load in erlangs = calls per mo
 
 ### Servers (Vultr Delhi NCR, sized for the peak)
 
+**Today (measured, 2 Dec).** One `vc2-4c-8gb` runs all 13 containers: voice, agent, web, core bank, Postgres and the full observability stack. It was resized from `vc2-2c-4gb` ($20) because 1.3× headroom over measured memory peaks came to about 4.2 GB, more than the 4 GB box. Container limits total 5,504 MiB, 1,152 MiB is reserved for the banking phase, the rest is left to the OS. Largest measured peaks under call load and fault drills: agent 963 MiB, Tempo 371–559 MiB, Grafana 424 MiB, Phoenix 411 MiB, Loki 231–363 MiB. Why one box, and when to split it: [decision 0005](decisions/0005-hosting-and-capacity.md). The table below is the projection; the 100-call row is today's box.
+
 | Calls/month | Nodes | $/month |
 |---|---|---|
-| 100 | the current vc2-2c-4gb running everything | 20 |
+| 100 | the current vc2-4c-8gb running everything (resized from vc2-2c-4gb, $20, on 2 Dec) | 40 |
 | 10,000 | one CPU-optimised 4c/8gb for LiveKit and the agent (dedicated vCPU, so a noisy neighbour can't stutter the audio) + one vc2-4c-8gb for Postgres, the core bank and observability | 120 |
 | 100,000 | 3 × CPU-optimised 4c/8gb for agents (2 needed for 30 channels, plus 1 spare) + 1 × 4c/8gb for LiveKit and the SIP bridge (audio-only rooms are light) + vc2-4c-8gb for Postgres + high-frequency 4c/16gb for observability | 456 |
 | 1,000,000 | 8 × CPU-optimised 8c/16gb for agents (about 35 each for 221 channels, plus 1 spare) + 2 × 8c/16gb for LiveKit/SIP + 2 × 4c/8gb for Postgres (primary and replica) + 2c/4gb for Redis (multi-node LiveKit) + 2 × high-frequency 8c/32gb for observability | 2,164 |
@@ -92,7 +94,7 @@ At the 1M tier, scaling the agent nodes down at night would cut about 30–40% f
 
 | Calls/month | Speech to text | Text to speech | LLM | Phone | Servers | **Total A** | **Total B** | Per call B | Per minute B |
 |---|---|---|---|---|---|---|---|---|---|
-| 100 | 1 / 1 | 4 / 3 | 0 / 0 | 1 + 2 rent | 20 | **$29** | **$28** | $0.28 (₹26) | $0.093 |
+| 100 | 1 / 1 | 4 / 3 | 0 / 0 | 1 + 2 rent | 40 | **$49** | **$48** | $0.48 (₹45) | $0.16 |
 | 10,000 | 144 / 67 | 405 / 324 | 45 / 34 | 131 | 120 | **$845** | **$677** | $0.068 (₹6.4) | $0.023 |
 | 100,000 | 1,440 / 672 | 4,050 / 3,240 | 448 / 345 | 1,314 | 456 | **$7,708** | **$6,027** | $0.060 (₹5.7) | $0.020 |
 | 1,000,000 | 14,400 / 6,720 | 40,500 / 32,400 | 4,480 / 3,449 | 13,138 | 2,164 | **$74,682** | **$57,871** | $0.058 (₹5.4) | $0.019 |
@@ -112,7 +114,7 @@ Cells show A / B in dollars. At 100 calls the server is 70% of the bill, about $
 
 - **Deepgram concurrency.** Pay-as-you-go allows 150 streaming speech-to-text connections and Growth allows 225. The 1M tier needs 221 in the busy hour, and more on peak days. So the 1M tier means an enterprise contract or self-hosted speech to text, and list prices stop applying.
 - **Groq rate limit.** At 200 erlangs, about 333 LLM calls a minute × 2,500 tokens ≈ **830K tokens per minute**, against the developer plan's 250K. The 100K tier needs about 83K and fits. The 1M tier needs a higher tier or a second provider.
-- **This box.** The $20 server has never been load-tested, and the agent container is capped at 1 GB. "A handful of concurrent calls" is a guess until the load test runs.
+- **This box.** The $40 server (4 vCPU, 8 GB since 2 Dec) has been tested with two calls starting at the same instant, not more. The agent container is capped at 1,408 MiB and peaked at 963 MiB with two warm processes. "A handful of concurrent calls" is a guess until the load test runs.
 
 ## 5. Levers and what each one is worth
 
@@ -123,7 +125,7 @@ Figures are monthly savings at 1M calls, starting from profile A ($74.7K).
 | Template turns (facts spoken from code) | **built** | 3 LLM calls instead of 5 on the balance path. Already in profile A: without templates it would be about 8 calls a call, not 5 | avoids about +$2.7K, and keeps numbers out of the model |
 | Voice-gated speech to text, with pre-roll | planned | billed audio drops from 3.0 to 1.4 min a call; upload bandwidth halves | **−$7.7K** |
 | Audio cache for fixed sentences | planned | **0% today**: every happy-path line carries a first name or a number. About 20% once lines are split ("Namaste Aarav," + a cached "this is Vaani from Gyaan Bank…"), as long as the joins don't sound stitched | **−$8.1K** |
-| Provider prompt caching | automatic on Groq for gpt-oss, but probably not hitting yet | half price on the shared prefix. Needs a byte-identical prefix of at least 128–1,024 tokens. Per-state tool lists change the prefix, so it caches per state. Verify with `cached_tokens` from the usage field | **−$1.0K** |
+| Provider prompt caching | automatic on Groq for gpt-oss, but probably not hitting yet | half price on the shared prefix. Needs a byte-identical prefix of at least 128–1,024 tokens. Every tool is declared in every state (since 2 Dec), so the tool list no longer splits the prefix by auth state. Verify with `cached_tokens` from the usage field | **−$1.0K** |
 | Reply cap (200 tokens) | **built** | caps the worst case at 5 × 200 output tokens = $0.0007 a call. The typical call is already under it | protects against runaway replies, saves little |
 | Cancel on barge-in | framework default, not verified on this stack | sentences not yet sent to TTS, and LLM tokens not yet generated, aren't billed | small, not measured |
 | FAQ answer cache (text and audio) | planned | if 1 call in 4 asks a policy question and half of those hit: 0.125 LLM calls and about 40 characters saved per call | about −$1.2K |

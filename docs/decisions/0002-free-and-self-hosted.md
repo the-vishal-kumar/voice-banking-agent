@@ -3,7 +3,7 @@
 Status: accepted, 1 Dec 2026
 
 ## Context
-The project runs at zero new cost: free tiers, self-hosted software, and accounts that already exist (the server, the domain, an OpenAI key used only as a fallback). It runs on one small CPU server.
+The project runs at zero new cash cost: free tiers, self-hosted software, and accounts that already exist (the domain, an OpenAI key used only as a fallback, and prepaid Vultr credit that pays for the server). It runs on one CPU server, $40 a month from that credit since 2 Dec (see [0005](0005-hosting-and-capacity.md)).
 
 ## Options
 - **Everything self-hosted** (Whisper, an open LLM, Piper). Free and private, but on a shared CPU each turn takes seconds, not hundreds of milliseconds.
