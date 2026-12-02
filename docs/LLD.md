@@ -1,0 +1,609 @@
+# Vaani: low-level design
+
+How the code works, module by module, as of 2 Dec 2026. The system view is in [HLD.md](HLD.md). References are `file:line` under `src/voice_banking_agent/` unless the path says otherwise. Where a comment or another document disagrees with the code, this page follows the code.
+
+## 1. Code map
+
+| Path | Process | Purpose |
+|---|---|---|
+| `agent/main.py` | agent worker and one job process per call | Session wiring, tools, turn handling, LLM adapter, telemetry hooks, call finish |
+| `agent/auth.py` | job process | The call's state machine and every tool's gate |
+| `agent/dates.py` | job process | Date-of-birth parser, stdlib only |
+| `agent/bank.py` | job process | Async core-bank client |
+| `agent/speech.py` | job process | Spoken templates and Indian number reading |
+| `agent/metrics.py` | worker and job processes | Every agent metric, Prometheus multiprocess |
+| `agent/pricing.py` | job process | List prices and per-call cost |
+| `telemetry.py` | every service | JSON logs, masking, OTLP setup, the call's root span |
+| `config.py` | every service | Refuses example secrets in production |
+| `corebank/app.py`, `corebank/faults.py` | corebank (uvicorn, one process) | Mock core-banking API and fault injection |
+| `web/app.py`, `web/index.html`, `web/static/` | web (uvicorn) | Call page and LiveKit token service |
+| `seed/generate.py`, `seed/schema.sql` | one-shot `seed` | Builds the bank from a fixed seed |
+| `ops/phoenix_key.py`, `ops/uptime_provision.py`, `ops/uptime_check.py` | one-shots | Phoenix ingest key, status page provisioning, status page check |
+
+## 2. Modules
+
+### 2.1 `agent/main.py`
+
+| Item | Where | What it does |
+|---|---|---|
+| `SYSTEM_PROMPT`, `PROMPT_VERSION` | `main.py:53-61` | 764-character prompt. The version is the first 12 hex characters of its sha256 and goes on every `llm.request` span |
+| `_speak` | `main.py:68-76` | Runs a `Call` step and speaks its line with `session.say` (not awaited: awaiting playout inside a tool can deadlock the turn). Adds the line to `vaani.templates`. Returns `None`, so no LLM reply follows the tool |
+| Tools `verify_date_of_birth`, `get_balance`, `request_human` | `main.py:79-100` | Thin wrappers over `Call.verify_dob`, `Call.balance`, `Call.request_human`. No customer id, phone or session in any signature |
+| `TOOLS` | `main.py:105` | All three tools in every state (see 3.2) |
+| `Vaani.on_user_turn_completed` | `main.py:114-136` | Hands the final transcript to `Call.hear`. If it returns a line: cancels the preemptive LLM request, waits up to 1.2 s before asking for the rest of a half date, speaks the line, raises `StopResponse` |
+| `Vaani.stt_node` | `main.py:138-154` | The framework's speech-to-text node, fed through `_finalise_in_quiet`; logs date parts of transcripts while unverified |
+| `Vaani.llm_node` | `main.py:156-158` | The framework's LLM node wrapped in `drop_text_on_tool_turns` |
+| `_finalise_in_quiet` | `main.py:161-192` | The quiet-line finalise (see 4.4) |
+| `_log_date_parts` | `main.py:195-215` | `transcript` log line: which date parts, length, turn, user and agent state. Never the words |
+| `drop_text_on_tool_turns` | `main.py:228-282` | Drops text next to a tool call, holds text replies to the end of the stream, one `llm.request` span and one `voice_llm_request_seconds` sample per request |
+| `llm_params` | `main.py:308-314` | `gpt-oss` models: 200 completion tokens, reasoning effort `low`. Others: 80 tokens |
+| `_on_llm_response` | `main.py:317-334` | httpx response hook: status to `voice_provider_requests_total`, rate-limit headers to the quota gauges. Only `/chat/completions` counts |
+| `_openai_llm` | `main.py:337-373` | One `openai.LLM` per provider with our own httpx client (timeouts, no SDK retries, the hook). Its `error` handler counts transport failures and flags model errors |
+| `is_model_error` | `main.py:376-380` | A refused tool call ("tool call validation failed", "failed to call a function") |
+| `_build_llm` | `main.py:383-404` | `FallbackAdapter([groq, openai])` and the availability handler that counts fallbacks |
+| `_watch_speech` | `main.py:407-430` | Counts Deepgram requests: one per speech-to-text stream (by request id), one per text-to-speech report, errors by status |
+| `_watch_turns`, `record_turn` | `main.py:433-490` | Per-turn latency from chat items; histograms, `voice.turn` span and `turn` log line together |
+| `usage_rows`, `finish_call` | `main.py:493-581` | The call's one shutdown step (see 6.6) |
+| `server` | `main.py:588-597` | `AgentServer`: two warm processes, metrics on :9464, multiprocess directory |
+| `entrypoint` | `main.py:600-666` | Per call: telemetry, root span, `Call`, shutdown callback, connect, read the `phone` attribute, build the session, speak the first line, end the call if `Call` is UNKNOWN |
+| `run` | `main.py:669-671` | Refuses example secrets, starts the worker |
+
+### 2.2 `agent/auth.py`
+
+| Item | Where | What it does |
+|---|---|---|
+| `State` | `auth.py:18-23` | UNKNOWN, UNVERIFIED, VERIFIED, LOCKED, HANDED_OFF |
+| `_REASON`, `_say` | `auth.py:26-49` | Every template line increments `llm_calls_avoided_total{reason}` and is formatted from `speech.LINES` |
+| `_parse_dob` | `auth.py:52-61` | Accepts only `YYYY-MM-DD`, a real calendar date from 1900-01-01 to today |
+| `Call.__init__` | `auth.py:67-84` | Per-call state: customer id, first name, session, outcome flags, turn counter, date de-duplication fields |
+| `Call._set` | `auth.py:90-99` | State change with a `state change` log line and an optional callback |
+| `Call.outcome` | `auth.py:101-113` | The call's outcome, first match wins (6.6) |
+| `Call.start` | `auth.py:120-135` | Caller-ID lookup and the greeting line |
+| `Call.hear` | `auth.py:137-159` | The in-code date path (3.3) |
+| `Call.verify_dob` | `auth.py:161-202` | Gate, de-duplication, the bank check, the reply |
+| `Call.balance` | `auth.py:204-222` | Gate, accounts with the session, re-verify on 401, the balance template |
+| `Call.request_human` | `auth.py:224-236` | One handoff ticket per call; the same reference if asked again |
+
+### 2.3 `agent/dates.py`
+
+`parse(text) -> (iso | None, parts)` at `dates.py:129-154`. It tries, in order:
+
+1. ISO `YYYY-MM-DD` (also `/` or `.`), `dates.py:11`, `dates.py:132-133`.
+2. Numeric day first, as in India: `DD/MM/YYYY`. Month first only when that is the only valid reading (`12/25/1990`), `dates.py:134-137`.
+3. A year said as two groups ("19 90") is joined first, `dates.py:139`.
+4. Exactly eight digits in a row, as digits, digit words, "oh" or groups, `_digit_run` at `dates.py:95-109`. `YYYYMMDD` if it reads as one, else `DDMMYYYY`.
+5. A month name with a day before or after it and a spoken or written year near it, `_with_month` at `dates.py:112-122`. `_year_near` (`dates.py:89-92`) skips one stray token before the year ("April, nine. Nineteen ninety"). "may" with no day or year is the verb.
+6. Otherwise, the parts found: `{"month", "day"}`, `{"year"}` or none.
+
+A complete date is returned even if the calendar date is impossible; `auth._parse_dob` rejects it.
+
+### 2.4 `agent/bank.py`
+
+`Bank` (`bank.py:25-35`) holds one httpx client per call with `timeout=3`, `Authorization: Bearer <CORE_BANK_TOKEN>` and `x-call-id: <call_id>`. `_request` (`bank.py:37-73`) wraps each request:
+
+- span `corebank.<op>`, kind CLIENT, parented to the call root, attributes `call_id`, `server.address=corebank`, `http.status_code`;
+- `traceparent` injected from that span, so the core bank's server span joins the call's trace;
+- `voice_tool_seconds{tool}` and a `core bank call` log line (op, status, duration);
+- any transport error, non-2xx status or non-JSON body raises `BankError(status, op)`; `status` is `None` for a timeout or connection error.
+
+Operations: `lookup` (POST, phone in body), `verify` (POST, date in body), `accounts` (GET with `x-customer-session`), `handoff` (POST ticket of kind `handoff`), at `bank.py:75-90`. Request bodies are never logged.
+
+### 2.5 `agent/speech.py`
+
+`LINES` (`speech.py:5-44`) holds every line Vaani speaks from code. `rupees_in_words` (`speech.py:77-87`) reads amounts in crore, lakh, thousand and hundred with paise, so 125150.46 is "one lakh, twenty-five thousand, one hundred and fifty rupees and forty-six paise". `digits_in_words` reads account endings and ticket references digit by digit. `balance_line` (`speech.py:98-109`) speaks one account, or "You have N accounts." followed by one sentence each; joint accounts say "joint".
+
+### 2.6 `agent/metrics.py` and `agent/pricing.py`
+
+Every agent metric is a `prometheus_client` object at module level (`metrics.py:30-57`), created in multiprocess mode because compose sets `PROMETHEUS_MULTIPROC_DIR` before Python starts. `_zero_init` (`metrics.py:86-115`) creates every valid label combination at 0, so the first lock or fallback after a restart shows in `increase()`. `capped` and `model_label` (`metrics.py:66-71`) map any unexpected label value to `other`.
+
+`pricing.PRICES` (`pricing.py:13-18`) copies list prices from [COST.md section 2](COST.md#2-unit-prices-checked-1-dec-2026). `call_cost` (`pricing.py:33-50`) returns dollars per kind (stt, tts, llm). An unknown model costs 0 and logs one warning per process.
+
+### 2.7 `telemetry.py` and `config.py`
+
+| Item | Where | What it does |
+|---|---|---|
+| `call_id`, `process_call_id`, `process_call_span` | `telemetry.py:26-32` | The current call: a context variable, plus process-wide fallbacks for threads that didn't inherit it (one call per job process) |
+| `start_call` | `telemetry.py:35-51` | Sets all three; returns the clear function, which clears only if they still name this call |
+| `call_context` | `telemetry.py:54-56` | Parent for every agent span: the call root, never the ambient span |
+| `_log_span_ids` | `telemetry.py:59-66` | The log line's `trace_id` is the call root's; `span_id` is the current span's only if it is in that trace |
+| `mask` | `telemetry.py:71-78` | Runs of 10 or more digits (spaces allowed) keep their last 4; ISO dates from 1900 to 2099 become `XXXX-XX-XX` |
+| `JsonFormatter` | `telemetry.py:81-97` | One JSON object per line; `msg`, every string field and any exception text pass through `mask` |
+| `setup` | `telemetry.py:100-122` | Root logger to stdout, uvicorn's loggers in the same format, uvicorn's access log off. With `OTEL_EXPORTER_OTLP_ENDPOINT` set: OTLP spans, and OTLP metrics every 10 s unless `otlp_metrics=False` (the agent) |
+| `flush_traces` | `telemetry.py:130-134` | Force-flush, 3 s, before a job process exits |
+| `EXAMPLE_SECRETS`, `refuse_example_secrets` | `config.py:6-24` | See section 7 |
+
+### 2.8 `corebank/app.py` and `corebank/faults.py`
+
+FastAPI on psycopg's connection pool (1 to 10 connections, autocommit, `corebank/app.py:39-45`). The `call_context` middleware (`corebank/app.py:123-145`) takes `x-call-id` into the log context and the server span, applies any matching fault, and writes one `request` log line per request (not for `/healthz`). `FastAPIInstrumentor` is registered last (`corebank/app.py:446`), so its span wraps the middleware and request logs carry the trace id. psycopg is instrumented, so each query is a span. Endpoints, auth and schema are in section 5.
+
+### 2.9 `web/app.py` and the call page
+
+| Route | Where | What it does |
+|---|---|---|
+| `GET /` | `web/app.py:55-57` | `index.html` with a strict Content-Security-Policy (`web/app.py:38-42`) |
+| `GET /callers` | `web/app.py:65-67` | The ten demo callers, Aarav first |
+| `POST /token` | `web/app.py:70-88` | Accepts only a demo phone number. Room `call-<12 hex>`, identity `caller-<same>`, the phone as a participant attribute, join/publish/subscribe for that room only, 15-minute lifetime. Logs `token issued` with the caller's name and the masked phone |
+| `GET /favicon.ico`, `GET /healthz` | `web/app.py:60-62`, `web/app.py:91-93` | 204, and `{"ok": true}` |
+
+`web/static/call.js` fetches a token, connects, attaches Vaani's audio track, shows "In call" once Vaani has joined, and asks for the microphone alongside, so a prompt that is never answered doesn't hold the call. `livekit-client` 2.26.0 is vendored and served from the same origin.
+
+### 2.10 Seed and ops one-shots
+
+- `seed/generate.py`: a deterministic generator (`SEED`, `SEED_AS_OF`) that drops and rebuilds every bank table from `seed/schema.sql`, then inserts 200 customers including the ten `DEMO_CALLERS` (`seed/generate.py:81-94`). There are no migrations: the schema file is the source of truth and every seed wipes the bank.
+- `ops/phoenix_key.py`: with `PHOENIX_ADMIN_SECRET`, deletes the earlier `alloy-ingest` key and creates a new system key that expires in 365 days; talks only to `phoenix`, `127.0.0.1` or `localhost` on port 6006 (`ops/phoenix_key.py:21-30`). The key goes to stdout for `make phoenix-key` to store in `.env`.
+- `ops/uptime_provision.py`: writes the `vaani` status page and five monitors straight into Uptime Kuma's SQLite file while Kuma is stopped; safe to re-run. `ops/uptime_check.py` checks the public page lists five monitors, all up.
+
+## 3. The auth state machine
+
+### 3.1 States and transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNKNOWN: no phone, number not found, or bank error at lookup
+    [*] --> UNVERIFIED: lookup ok, customer active
+    [*] --> LOCKED: lookup ok, customer locked or deceased
+    UNKNOWN --> [*]: line spoken, then the job shuts down
+    UNVERIFIED --> UNVERIFIED: wrong date, attempts left
+    UNVERIFIED --> VERIFIED: bank says verified, session kept
+    UNVERIFIED --> LOCKED: bank says locked
+    VERIFIED --> UNVERIFIED: accounts answer 401, session dropped
+    UNVERIFIED --> HANDED_OFF: request_human, ticket created
+    VERIFIED --> HANDED_OFF: request_human, ticket created
+    LOCKED --> HANDED_OFF: request_human, ticket created
+```
+
+`Call.start` (`auth.py:120-135`) picks the first state. Any customer status other than `active` starts in LOCKED. A bank error at lookup sets UNKNOWN with `bank_error`, so the call speaks the bank-down line, ends, and its outcome is `bank_down`. A bank error on a later step speaks the same line and leaves the state as it was.
+
+The lockout is the bank's, not the agent's: `customers.failed_auth` counts wrong answers in the database across calls, a correct answer resets it, and the third wrong answer sets `status = 'locked'` (`corebank/app.py:235-251`). Only a person can unlock it (or `make seed`).
+
+### 3.2 Which tool answers in which state
+
+Every tool is declared in every state (`main.py:103-105`). A tool missing from the request made Groq refuse the whole reply when the model called it anyway, which looked like an outage. The gate is in `Call`:
+
+| State | `verify_date_of_birth` | `get_balance` | `request_human` | `hear()` with a date |
+|---|---|---|---|---|
+| UNKNOWN | "need_verify" line | "need_verify" line | bank-down line | not checked: the LLM gets the turn (the call is ending anyway) |
+| UNVERIFIED | checked with the bank (3.3) | "need_verify" line, no bank call | handoff ticket | checked in code |
+| VERIFIED | "verified" line again, no bank call | accounts from the bank, balance template | handoff ticket | not checked: the LLM gets the turn |
+| LOCKED | "still_locked" line, no bank call | "still_locked" line | handoff ticket | not checked |
+| HANDED_OFF | the same handoff line | the same handoff line | the same handoff line, no second ticket | not checked |
+
+After the caller-ID lookup, only three things reach the bank: the date check in UNVERIFIED, `get_balance` in VERIFIED, and the first `request_human` in UNVERIFIED, VERIFIED or LOCKED. The ticket summary is fixed text with the state; it holds no caller words (`auth.py:229`).
+
+### 3.3 The date-of-birth path in code
+
+While the caller is UNVERIFIED, every final transcript goes through `Call.hear` (`auth.py:137-159`) before the LLM sees it.
+
+```mermaid
+flowchart TD
+    t["Final transcript of caller turn n"] --> s{"State is UNVERIFIED?"}
+    s -- no --> llm["None: the LLM answers"]
+    s -- yes --> p["dates.parse this turn"]
+    p --> c{"Complete date?"}
+    c -- no --> j{"Previous turn plus this one parse as a date?"}
+    j -- yes --> v
+    j -- no --> parts{"Any date parts?"}
+    parts -- none --> llm
+    parts -- "day and month" --> ask1["Ask for the year"]
+    parts -- "other parts" --> ask2["Ask for the full date"]
+    ask1 & ask2 --> wait{"Caller speaks again within 1.2 s?"}
+    wait -- yes --> quiet["Say nothing, the next turn completes the date"]
+    wait -- no --> say["Speak the line"]
+    c -- yes --> v["verify_dob"]
+    v --> real{"Real date, 1900 to today?"}
+    real -- no --> unclear["dob_unclear line, result invalid, no bank call"]
+    real -- yes --> seen{"Bank refused this date earlier in the call?"}
+    seen -- yes --> again["Same reply as before, no attempt spent"]
+    seen -- no --> once{"Already checked this turn, or this date at the bank now?"}
+    once -- yes --> none["Say nothing"]
+    once -- no --> bank["POST verify"]
+    bank --> r{"Bank answer"}
+    r -- verified --> ok["VERIFIED, verified line"]
+    r -- locked --> lock["LOCKED, locked line with the offer of a colleague"]
+    r -- mismatch --> mm["Mismatch line with attempts left, remembered for this date"]
+```
+
+The rules, with where they live:
+
+- **Parser:** `dates.parse` on this turn; if that has no date and the call kept a previous turn, on the two turns joined (`auth.py:145-150`). Only the last two caller turns since the last check are kept.
+- **Once per turn:** `_dob_turn` holds the caller turn of the last bank check; a second date in the same turn, from the tool or from `hear`, says nothing (`auth.py:176-178`).
+- **Once per value:** `_checking` holds the date at the bank right now, set before the await so a concurrent call sees it; `_mismatched` maps each refused date to its reply, so the same wrong date never costs a second attempt (`auth.py:173-186`, `auth.py:200-201`).
+- **Third wrong date locks**, counted by the bank (3.1). The reply says how many attempts are left, from the bank's `attempts_left`.
+- **The LLM path still exists.** If the parser misses a date, the LLM may call `verify_date_of_birth` with `YYYY-MM-DD`; it goes through the same `verify_dob`, with the same de-duplication.
+- **Half a date waits.** When the line asks for the rest, `on_user_turn_completed` polls `session.user_state` every 0.1 s for 1.2 s; if the caller is speaking again it stays quiet (`main.py:125-132`).
+- **No LLM reply for a date turn.** The framework's preemptive generation starts an LLM request with the transcript as soon as it has one, before this hook runs (livekit-agents 1.9, `agent_activity.py`, `on_preemptive_generation`). The hook cancels it (`main.py:122-124`, a private method) and raises `StopResponse`, so nothing the model wrote is spoken and the turn never enters the chat history. The request itself may already have reached the provider, with the date in it; the code comment's "costs no LLM request" is the intent, not a guarantee.
+
+Telemetry on this path: `date heard` (parts, complete, joined), `verify` (outcome `ok`, `mismatch`, `locked`, `invalid`, `repeat`, `same_turn`, attempts left, customer id), `state change`, and `voice_auth_attempts_total{result}` for `ok`, `mismatch`, `locked` and `invalid`.
+
+## 4. Agent turn handling
+
+### 4.1 One turn
+
+1. Caller audio passes through `_finalise_in_quiet` into Deepgram's stream. Every frame is sent; there is no voice gating of what is billed.
+2. Silero VAD, running locally, decides end of turn and barge-in (`turn_handling={"turn_detection": "vad", "interruption": {"mode": "vad"}}`, `main.py:642`). No hosted turn or interruption model.
+3. The framework may start an LLM request early (preemptive generation).
+4. `on_user_turn_completed` calls `Call.hear`. A line means a template turn with no LLM reply: the preemptive request, if one started, is cancelled and the line spoken.
+5. Otherwise the LLM gets the turn through `llm_node` and `drop_text_on_tool_turns`. A tool call runs the tool, which speaks a template; a text reply is spoken as written, after the whole stream has arrived.
+6. Deepgram Aura-2 speaks; the chat item's metrics feed `record_turn`.
+
+### 4.2 Template turns and LLM turns
+
+`_watch_turns` (`main.py:448-472`) labels each spoken item by its text: in `vaani.templates`, it is `source="template"`; otherwise `source="llm"`.
+
+| Turn | LLM calls | `source` |
+|---|---|---|
+| Greeting | 0 | template |
+| Date of birth, read by the parser | none used; a preemptive request may have started and is cancelled | template |
+| Balance or handoff | 1, to choose the tool | template: the line is the tool's |
+| Small talk, anything with no tool | 1 | llm |
+
+So "template" means the words came from code, not that no LLM was called. `voice_turn_llm_ttft_seconds` is recorded only for `llm` turns. The end-to-end time is the framework's `e2e_latency` when it has one (LLM turns); for template turns our own timer measures caller-stopped (`user_state_changed` to listening) to agent-speaking (`main.py:438-446`).
+
+`drop_text_on_tool_turns` (`main.py:228-282`) never lets the model speak next to a tool call: tool-call chunks pass with their text removed, text chunks are held, and held text is released only if the reply had no tool call. An empty reply (no tool, no text) logs a warning, since the caller hears nothing.
+
+### 4.3 The LLM fallback adapter
+
+`_build_llm` (`main.py:383-404`) builds `FallbackAdapter([groq, openai])` with livekit-agents 1.9's defaults: 5 s per attempt, no retries on the same LLM, no retry once a chunk has been sent, and a background probe that brings Groq back when it recovers.
+
+| Model | Base URL | Key | httpx timeouts | Settings |
+|---|---|---|---|---|
+| `GROQ_MODEL`, default `openai/gpt-oss-120b` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | connect 15 s, read, write and pool 5 s, SDK retries 0 | 200 completion tokens, reasoning effort `low` |
+| `OPENAI_MODEL`, default `gpt-4.1-mini` | OpenAI default | `OPENAI_API_KEY` | same | 80 completion tokens |
+
+What counts as what:
+
+| Event | `voice_provider_requests_total` | `voice_llm_fallback_total` | Log |
+|---|---|---|---|
+| 2xx on `/chat/completions` | `outcome=ok` | | |
+| 429, 401/403, 5xx, other status | `rate_limited`, `auth_error`, `server_error`, `other_error` | +1 if the adapter then marks the LLM unavailable | `provider error` with the status |
+| Transport timeout | `timeout` | +1 as above | `provider error` |
+| Connection error | `other_error` | +1 as above | `provider error` |
+| Refused tool call inside a 200 stream ("tool call validation failed") | not counted as a failure (the 200 already counted as ok) | not counted; the adapter still moves that one reply to OpenAI | `llm model error` |
+| `GET /models` warm-up | not counted | | |
+
+The model-error rule is a flag on the LLM instance, set by its `error` handler and consumed by the next availability event (`main.py:359-365`, `main.py:392-398`), so a real outage right after a model error is still counted. Each completed request (not cancelled) adds one `voice_llm_request_seconds{provider}` sample. The provider on a span is the adapter's next available LLM when the stream ends, which is the one that served it.
+
+### 4.4 The quiet-line finalise for speech to text
+
+Deepgram finalises a live stream in windows counted from the last finalise. A window edge inside "the twelfth of April, nineteen ninety" split the date in two and lost a word. `_finalise_in_quiet` (`main.py:167-192`) sends a finalise while the line is quiet, so the next segment starts with the caller's next sentence.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `QUIET_FINALISE_EVERY_S` | 0.5 s | at most this long between finalises, so at most this long before the caller's first word |
+| `QUIET_FOR_S` | 0.3 s | the line has been quiet this long, so a finalise never cuts a word |
+| `QUIET_RATIO` | 0.1 | quiet is a frame's RMS loudness under a tenth of the loudest heard on this call... |
+| `QUIET_FLOOR` | 300 | ...and never under 300 (about -40 dBFS), so line noise before the first word counts as quiet |
+
+It also requires the session not to think the caller is speaking. The stream is reached through livekit-agents 1.9's private `_STTPipelineContextVar`; if that goes away, nothing is finalised and segments fall where Deepgram puts them. Each finalise increments `Call.finalised`, which the `transcript` log lines carry. (The function's docstring and its test's name still say "about once a second"; the constant and the test's assertion are 0.5 s.)
+
+## 5. Core bank API
+
+### 5.1 Endpoints
+
+| Method and path | Auth | Purpose |
+|---|---|---|
+| `GET /healthz` | none | `SELECT 1`; no fault, no log line, no span |
+| `POST /v1/customers/lookup` | service token | Phone in the body (`^\+\d{10,15}$`) to customer id, ref, first name, language, status, KYC status and due date. 404 if unknown |
+| `POST /v1/customers/{id}/verify` | service token | Date of birth or a card's last 4. Returns `verified`, `locked`, `reason`, `attempts_left`, and on success `session` and `session_expires_in` (1800 s). A non-active customer gets `locked: true` with no check |
+| `GET /v1/customers/{id}/accounts` | token + session | Owned and joint accounts: id, kind, last 4, balance, status, joint flag |
+| `GET /v1/customers/{id}/accounts/{account_id}/transactions?limit` | token + session | Up to 50, newest first; 404 unless the account is the customer's |
+| `GET /v1/customers/{id}/cards` | token + session | Cards with status, limits and due dates (last 4 only) |
+| `GET /v1/customers/{id}/cards/{card_id}/transactions?limit` | token + session | Debit cards read the linked account |
+| `POST /v1/customers/{id}/cards/{card_id}/block` | token + session | Reason lost, stolen, damaged or suspicious. Idempotent; 409 if expired; replacement fee 236 for lost or stolen |
+| `GET /v1/customers/{id}/loans` | token + session | Loans with last 4, EMI and next due date |
+| `POST /v1/customers/{id}/tickets` | token; session unless a plain handoff | Dispute, complaint or handoff. A dispute's transaction must be the customer's; an open dispute on the same transaction is returned with `duplicate: true`. Ticket number `GBT-YYMM-NNNNNN`, due in 30, 7 or 1 days |
+| `GET /v1/customers/{id}/tickets` | token + session | Last 10 tickets |
+| `GET, PUT, DELETE /admin/faults` | admin token | Fault injection (5.4) |
+
+The agent uses lookup, verify, accounts and handoff tickets only.
+
+### 5.2 Auth
+
+- **Service token** (`corebank/app.py:78-84`): `Authorization: Bearer <CORE_BANK_TOKEN>`, compared in constant time. Missing or shorter than 16 characters stops the service at import (`corebank/app.py:63-72`), so an empty header can never match. The admin token works the same way for `/admin`.
+- **Session** (`corebank/app.py:92-120`): `"<customer_id>.<expires>.<hmac>"`, where the HMAC-SHA256 covers customer id, expiry and the request's `x-call-id`, under a 32-byte key made at process start. `check_session` needs the same customer id in the path, an unexpired token, a matching signature for this call id, and the customer still `active` (403 otherwise). A session from another call, another customer or before a restart fails with 401.
+- **Ownership in SQL:** every account, card, transaction and ticket query filters by the customer (or joint holder), so a wrong id is a 404, never another customer's row.
+- **No full numbers:** `right(account_no, 4)`, `right(loan_no, 4)`; cards hold only `last4`.
+
+### 5.3 Database schema
+
+From `seed/schema.sql`, the only schema definition (no migrations).
+
+```mermaid
+erDiagram
+    customers ||--o{ accounts : holds
+    customers |o--o{ accounts : "joint holder of"
+    customers ||--o{ cards : holds
+    accounts |o--o{ cards : "debit card on"
+    accounts |o--o{ transactions : "posted to"
+    cards |o--o{ transactions : "spent on"
+    customers ||--o{ loans : holds
+    customers ||--o{ tickets : raises
+    transactions |o--o{ tickets : "disputed in"
+
+    customers {
+        serial id PK
+        text customer_ref UK
+        text full_name
+        text phone UK
+        date dob
+        text email
+        text city
+        text language
+        text kyc_status
+        date kyc_due_on
+        text status
+        int failed_auth
+        boolean is_demo
+        text demo_note
+    }
+    accounts {
+        serial id PK
+        int customer_id FK
+        int joint_holder_id FK
+        text account_no UK
+        text kind
+        text ifsc
+        numeric balance
+        text status
+        date opened_on
+    }
+    cards {
+        serial id PK
+        int customer_id FK
+        int account_id FK
+        text kind
+        text network
+        text last4
+        text status
+        date expires_on
+        text blocked_reason
+        timestamptz blocked_at
+        numeric credit_limit
+        numeric outstanding
+        date statement_date
+        date due_date
+        numeric min_due
+    }
+    transactions {
+        bigserial id PK
+        int account_id FK
+        int card_id FK
+        timestamptz posted_at
+        numeric amount
+        text channel
+        text description
+        text reference
+        boolean suspicious
+    }
+    loans {
+        serial id PK
+        int customer_id FK
+        text kind
+        text loan_no UK
+        numeric principal
+        numeric outstanding
+        numeric rate_pct
+        numeric emi
+        date next_due_on
+        int overdue_emis
+        text status
+    }
+    tickets {
+        serial id PK
+        text ticket_no UK
+        int customer_id FK
+        text kind
+        bigint transaction_id FK
+        text summary
+        text status
+        timestamptz created_at
+        timestamptz due_by
+    }
+```
+
+Checks in the schema: `customers.language` in en, hi, hinglish; `customers.status` in active, locked, deceased; `kyc_status` in verified, expired, pending; account kind savings, current, salary; card kind debit or credit, status active, blocked, expired; a transaction has an account or a card; loan kind home, personal, car, education; ticket kind dispute, complaint, handoff and status open, in_progress, resolved. Indexes: `transactions (account_id, posted_at DESC)` and `(card_id, posted_at DESC)`. Ticket numbers come from `ticket_seq`, starting at 1000.
+
+### 5.4 Fault injection
+
+`PUT /admin/faults` with `{"target", "latency_ms" (0-20000), "error_rate" (0-1), "timeout"}` stores a fault in process memory, keyed by target (`corebank/faults.py:17-30`). `target` is a substring of the path, or `*`. For each request outside `/admin` and `/healthz`, every matching fault applies in turn (`corebank/faults.py:48-61`):
+
+- `timeout`: sleep 30 s, answer 504;
+- `latency_ms`: sleep that long, then carry on;
+- `error_rate`: answer 503 with that probability.
+
+Each injection adds to `corebank_faults_injected_total{kind, target}`, and the request log line says `injected: true`. `DELETE /admin/faults[?target=]` clears one or all. `make fault-slow`, `make fault-clear` and `make fault-traffic` drive the drills.
+
+## 6. Telemetry
+
+### 6.1 Metrics
+
+Agent metrics (`agent/metrics.py`, scraped from the worker on :9464, `job="agent"`):
+
+| Name | Type | Labels | Recorded |
+|---|---|---|---|
+| `voice_turn_stt_final_seconds` | histogram S | `source` | each turn |
+| `voice_turn_end_of_turn_seconds` | histogram S | `source` | each turn |
+| `voice_turn_llm_ttft_seconds` | histogram S | `source` (llm only) | each LLM turn |
+| `voice_turn_tts_ttfb_seconds` | histogram S | `source` | each turn |
+| `voice_turn_e2e_seconds` | histogram S | `source` | each turn |
+| `voice_turns_total` | counter | `source` | each turn |
+| `voice_auth_attempts_total` | counter | `result`: ok, mismatch, locked, invalid | `Call.verify_dob` |
+| `llm_calls_avoided_total` | counter | `reason`: greeting, auth, balance, handoff, error | every template line |
+| `voice_tool_seconds` | histogram T | `tool`: lookup, verify, accounts, handoff | every core-bank request |
+| `voice_calls_started_total` | counter | none | after connect |
+| `voice_calls_total` | counter | `outcome` (6 values) | call finish |
+| `voice_call_duration_seconds` | histogram 10 s to 900 s | `outcome` | call finish |
+| `voice_provider_requests_total` | counter | `provider`, `kind` (llm, stt, tts), `outcome` (ok, rate_limited, auth_error, server_error, timeout, other_error) | 4.3 and `_watch_speech` |
+| `voice_llm_fallback_total` | counter | `provider` that became unavailable | adapter event |
+| `voice_llm_request_seconds` | histogram S | `provider` | each completed LLM request |
+| `voice_provider_quota_remaining`, `voice_provider_quota_limit` | gauge, most recent | `provider`, `unit` (requests, tokens) | rate-limit headers |
+| `voice_usage_stt_seconds_total` | counter | `provider`, `model` | call finish |
+| `voice_usage_tts_characters_total` | counter | `provider`, `model` | call finish |
+| `voice_usage_llm_tokens_total` | counter | `provider`, `model`, `type` (input_uncached, input_cached, output) | call finish |
+| `voice_cost_usd_total` | counter | `kind` (stt, tts, llm) | call finish |
+| `voice_call_cost_usd` | histogram $0.005 to $0.5 | none | call finish |
+
+Buckets: S is 0.05 to 10 s, T is 5 ms to 3 s (`metrics.py:16-17`). Providers are groq, openai, deepgram or `other`; models are the four configured ones or `other`.
+
+**Series cap.** The observability spec sets an acceptance limit of `count({job="agent"}) <= 450` (about 350 from zero-init). The code doesn't count series; it keeps them bounded by construction: no label names a call, customer, process or instance, every label value comes from a fixed set or becomes `other`, and Alloy drops `lk_agents_worker_load` (per-process label) and the `nodename` label before storing (`ops/alloy/config.alloy:222-233`).
+
+Other metrics:
+
+| Name | Source | Labels |
+|---|---|---|
+| `http_server_request_duration_seconds_*` | FastAPI instrumentation in corebank and web, OTLP | `job`, `http_route`, `http_request_method`, `http_response_status_code` |
+| `corebank_faults_injected_total` | `corebank/faults.py:12-14`, OTLP | `kind`, `target` (admin free text, up to 40 characters) |
+| `traces_spanmetrics_*`, `traces_service_graph_*` | Tempo metrics generator | `service`, `span_name`, `client`, `server` |
+| `node_*` | Alloy unix exporter, `instance="host"` | standard |
+| `namedprocess_namegroup_*` | Alloy process exporter, one group per service by command line | `groupname` |
+| `probe_success`, `probe_ssl_earliest_cert_expiry` | Alloy blackbox, `job` = target name | `job` |
+| `lk_agents_*`, LiveKit's own | scrapes of the agent worker and LiveKit | |
+
+Recording rules: `corebank:request_rate:5m` and `corebank:error_ratio:5m` (`ops/prometheus/rules.yml`).
+
+### 6.2 Spans
+
+| Span | Kind | Service | Parent | Attributes |
+|---|---|---|---|---|
+| `voice.call` | internal | agent | none: a fresh root per call (`main.py:608-612`) | `call_id`, `openinference.span.kind=CHAIN`; at the end `outcome`, `duration_s`, `turns`, `llm_turns`, `cost_usd` |
+| `voice.turn` | internal | agent | `voice.call` | `call_id`, `source`, `stt_final_ms`, `llm_ttft_ms`, `tts_ttfb_ms`, `e2e_ms` (whole milliseconds). Start back-dated by `e2e` |
+| `llm.request` | internal | agent | `voice.call` | `openinference.span.kind=LLM`, `llm.prompt_template.version`, `call_id`, `llm.system`, `llm.provider`, `llm.model_name`, `llm.invocation_parameters`, `llm.token_count.prompt`, `.completion`, `.total`, `.prompt_details.cache_read`, `vba.tool_names`, `vba.tool_call`, `vba.cancelled`, `vba.ttft_ms`; on error status ERROR and `error.type` (class name only) |
+| `corebank.<op>` | client | agent | `voice.call` | `call_id`, `server.address=corebank`, `http.status_code` |
+| HTTP server span | server | corebank, web | `corebank.<op>` via `traceparent` (web: its own trace) | FastAPI semantic attributes, plus `call_id` in corebank |
+| query spans | client | corebank | the server span | psycopg instrumentation |
+
+The framework's own spans carry transcripts and tool arguments, so the job process gives the framework a `TracerProvider` with no exporter (`main.py:605`). Only the spans above leave the process.
+
+### 6.3 Trace propagation and routing
+
+- Every agent span is created with `context=telemetry.call_context()`, the call root, never the ambient span, because the framework's unexported spans are current while tools run.
+- `bank._request` injects W3C `traceparent` from the `corebank.<op>` span into the request headers (`bank.py:47-49`); the corebank FastAPI instrumentation continues the trace, and psycopg spans hang under it.
+- Spans go OTLP/HTTP to Alloy (`OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318`), through a batch processor and the attribute scrub (`ops/alloy/config.alloy:27-55`), then to Tempo (all) and, for spans that have `openinference.span.kind`, to Phoenix with project `voice-banking-agent` and Alloy's own bearer key (`ops/alloy/config.alloy:58-90`).
+- Grafana links them: Loki's derived field turns `trace_id` into a Tempo link; Tempo links back to Loki by `trace_id`; Prometheus exemplars (corebank only) link to Tempo.
+
+### 6.4 Logs
+
+Every line is one JSON object on stdout:
+
+| Field | Always | Meaning |
+|---|---|---|
+| `ts` | yes | UTC, milliseconds |
+| `level`, `logger`, `msg` | yes | `msg` masked |
+| `call_id` | yes | the room name, empty outside a call |
+| `trace_id`, `span_id` | yes | the call root's trace (agent), the request's trace (corebank, web) |
+| extra fields | per event | masked if they are strings |
+| `error` | on exceptions | masked traceback |
+
+Alloy reads container logs through the socket proxy, keeps only this compose project, and sends them to Loki with labels `project`, `service`, `container` and `level`; `call_id` and `trace_id` are structured metadata, not labels (`ops/alloy/config.alloy:320-364`).
+
+Agent events: `state change`, `date heard`, `transcript`, `state` (user and agent state while unverified), `verify`, `tool`, `core bank call`, `core bank error`, `llm reply`, `llm model error`, `provider error`, `llm unavailable`, `turn`, `call ended`. Corebank events: `request`, `verify ok`, `verify failed`, `verify refused`, `card blocked`, `ticket created`, `fault set`, `faults cleared`. Web: `token issued`.
+
+`call ended` carries `outcome`, `duration_s`, `turns`, `llm_turns`, `cost_usd`, `stt_seconds`, `stt_seconds_source` (`usage`, or `wallclock` when Deepgram reported no audio), `tts_chars`, `llm_input_tokens`, `llm_cached_tokens`, `llm_output_tokens`, `llm_provider_last`.
+
+### 6.5 Alert rules
+
+Grafana-managed, group `vba`, evaluated every 30 s, all instant queries (`ops/grafana/provisioning/alerting/rules.yaml`). One email contact point (`ALERT_EMAIL`), grouped by alert name, 30 s group wait, 4 h repeat.
+
+| Alert | Query | Fires when | For | No data | Severity | Runbook |
+|---|---|---|---|---|---|---|
+| Turn latency p95 high | `histogram_quantile(0.95, …voice_turn_e2e_seconds_bucket[10m])`, only with 5+ turns in 10 minutes | > 4.5 s | 5m | OK | warning | [turn-latency](runbooks/turn-latency.md) |
+| HTTP error rate high | 5xx ratio for corebank and web over 5 minutes, only with traffic over 0.02 req/s | > 5% | 3m | OK | critical | [error-rate](runbooks/error-rate.md) |
+| Provider fallback or errors | a fallback in 15 minutes, or 3+ non-ok provider requests in 10 minutes, per provider | any | 0m | OK | warning | [provider-fallback](runbooks/provider-fallback.md) |
+| Auth lock spike | `increase(voice_auth_attempts_total{result="locked"}[15m])` | > 2.5 (three locks) | 0m | OK | warning | [auth-locks](runbooks/auth-locks.md) |
+| Core bank down | `min(probe_success{job="corebank-health"})` | < 1 | 1m | Alerting | critical | [corebank-down](runbooks/corebank-down.md) |
+| Host memory low | available / total | < 10% | 5m | Alerting | critical | [host-memory](runbooks/host-memory.md) |
+| Host disk low | free / size on `/` | < 15% | 10m | Alerting | warning | [host-disk](runbooks/host-disk.md) |
+| LiveKit down | `min(probe_success{job="livekit-signal"} or up{job="livekit"})` | < 1 | 2m | Alerting | critical | [livekit-down](runbooks/livekit-down.md) |
+| Certificate expires soon | days to `probe_ssl_earliest_cert_expiry`, per certificate | < 14 | 1h | OK | warning | [cert-expiry](runbooks/cert-expiry.md) |
+
+### 6.6 The call finish step
+
+`finish_call` (`main.py:516-581`) is registered as a shutdown callback before the agent connects, so a call that fails early is still counted. It runs once, in this order:
+
+1. Outcome from `Call.outcome` (`auth.py:101-113`), first match wins: `handed_off` (state HANDED_OFF), `resolved` (a balance was read), `bank_down` (a bank error), `locked`, `unknown_caller` (state UNKNOWN), else `abandoned`.
+2. Duration: from job start to the session closing (the caller leaving), not to the job's end, which waits for LiveKit's departure timeout.
+3. Usage per model from the session. If Deepgram reported no audio seconds, the wall-clock duration stands in.
+4. Cost from `pricing.call_cost`; every usage and cost metric.
+5. Root attributes, end `voice.call`.
+6. The `call ended` log line.
+7. Flush spans (3 s).
+8. Clear the call id, last, so the lines above still carry it.
+
+## 7. Config and secrets
+
+| Variable | Read by | Default | Notes |
+|---|---|---|---|
+| `ENV` | every service, `make check-secrets` | `dev` (compose) | `production` (any case, trimmed) turns on the example-secret refusal |
+| `POSTGRES_PASSWORD` | db, `DATABASE_URL` in compose | none | example value refused in production |
+| `DATABASE_URL` | corebank, seed | set by compose | |
+| `CORE_BANK_TOKEN` | corebank, agent | required | 16+ characters or corebank won't start; example refused in production |
+| `ADMIN_TOKEN` | corebank | required | 16+ characters; example refused |
+| `CORE_BANK_URL` | agent | `http://localhost:8100`; compose sets `http://corebank:8100` | plain HTTP on the project network |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | LiveKit (`LIVEKIT_KEYS`), agent, web | required | web needs a 32+ character secret; compose refuses to start LiveKit without them; examples refused |
+| `LIVEKIT_URL` | agent | `ws://127.0.0.1:7880`; production `wss://lk.phone-banking-agent.gyaan.fun` | |
+| `LIVEKIT_PUBLIC_URL` | web | `ws://localhost:7880` | given to the browser and put in the CSP |
+| `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | agent | empty | no check in our code. An empty Deepgram key makes the plugin raise when the session is built, so every call fails at join; an empty Groq or OpenAI key is sent and answered 401 (`auth_error`) |
+| `GROQ_MODEL`, `OPENAI_MODEL`, `TTS_VOICE` | agent | `openai/gpt-oss-120b`, `gpt-4.1-mini`, `aura-2-pandora-en` | also the `model` label values |
+| `PROMETHEUS_MULTIPROC_DIR` | agent | `/tmp/voice-banking-agent-metrics` | created by the compose command before Python starts |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | every service | `http://alloy:4318` | empty means no OTLP (tests) |
+| `LOG_LEVEL` | every service | `INFO` | |
+| `SEED`, `SEED_AS_OF` | seed | `42`, today | |
+| `GRAFANA_ADMIN_PASSWORD`, `GRAFANA_ROOT_URL` | Grafana | none, `http://localhost:3300` | example password refused |
+| `PHOENIX_SECRET`, `PHOENIX_ADMIN_SECRET` | Phoenix, `phoenix-key` | required (compose stops without them) | examples refused |
+| `PHOENIX_INGEST_API_KEY` | Alloy | empty until `make phoenix-key` | never printed |
+| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `ALERT_EMAIL` | Grafana | empty | empty means alerts show in Grafana only |
+| `AGENT_METRICS_ADDR`, `LIVEKIT_METRICS_ADDR`, `LIVEKIT_PROBE_URL`, `PROBE_*_URL`, `HOST_DISK_MOUNTPOINT` | Alloy | local values in compose | production values in the server's `.env` |
+| `UPTIME_URL_*` | `uptime-provision` | local service URLs | |
+| `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE` | Compose | `voice-banking-agent-dev`, `compose.yaml` | production: `voice-banking-agent`, `compose.yaml:compose.prod.yaml` |
+
+Fail-closed rules:
+
+- **Example values.** `config.EXAMPLE_SECRETS` (`config.py:6-15`) lists the eight secrets as shipped in `.env.example`; a test keeps them in step. With `ENV=production`, `refuse_example_secrets` (`config.py:18-24`) stops the agent, corebank and web at start and names the variable, never its value. `make up` runs `check-secrets` first, which also covers Postgres, Grafana and Phoenix, whose startup we don't own.
+- **Length.** Corebank's tokens: 16+ characters. Web's LiveKit secret: 32+.
+- **No fallback keys.** No secret has a usable default in code or compose; compose's `${VAR:?}` stops LiveKit and Phoenix without them.
+- **Not in containers that don't need them:** the ops login lives outside the project directory; Alloy gets only its Phoenix ingest key. Every app container still loads all of `.env` (known trade-off).
+
+## 8. Error handling and timeouts
+
+| Where | Limit | On failure |
+|---|---|---|
+| Agent to core bank | httpx `timeout=3` for each of connect, read, write and pool (`bank.py:30`); not a total deadline | `BankError(None)`; the caller hears the bank-down line; the state is kept (UNKNOWN at greeting, so the call ends) |
+| Core bank `timeout` fault | sleeps 30 s, then 504 | the agent gives up at 3 s first |
+| Core bank 5xx or other non-2xx | | `BankError(status)`, bank-down line, outcome `bank_down` |
+| Accounts 401 | session expired, wrong call, or core bank restarted | session dropped, back to UNVERIFIED, "verify you again" line |
+| Accounts 403 | customer no longer active | treated as a bank error: bank-down line |
+| Lookup 404 | unknown number | UNKNOWN, "couldn't find a profile" line, call ends |
+| LLM request | httpx connect 15 s, read 5 s; adapter 5 s per attempt; no retry after the first chunk | next LLM; if all fail, the framework's error path and no reply |
+| LLM reply empty | | warning log; the caller hears nothing |
+| Half a date | waits up to 1.2 s for more speech | then asks for the rest |
+| LiveKit token | 15 minutes to join | |
+| Customer session | 30 minutes | 401, re-verify |
+| Span flush at call end | 3 s | spans after that are lost |
+| Phoenix key one-shot | waits up to 90 s for Phoenix | exits non-zero |
+| Probes | 5 s | `probe_success=0` |
+
+Call outcomes and what they mean:
+
+| Outcome | When |
+|---|---|
+| `handed_off` | a handoff ticket was created |
+| `resolved` | a balance was read out |
+| `bank_down` | a core-bank request failed and nothing above happened |
+| `locked` | ended locked (at greeting, or after three wrong dates) |
+| `unknown_caller` | no phone or the number isn't a customer |
+| `abandoned` | anything else: hung up unverified, or verified without asking |
+
+## 9. Testing
+
+`make test` runs ruff, then pytest inside the `test` image against a throwaway Postgres database. CI runs the same on GitHub Actions with a Postgres service, then checks `docker compose config` and builds the image. `make e2e` is the only test that uses provider credit.
+
+| File | Covers |
+|---|---|
+| `tests/conftest.py` | Test LiveKit key and secret so the web service imports |
+| `tests/test_agent.py` | Rupee and digit reading; the balance template; start states; state callbacks; mismatch then lock; an unclear date makes no bank call; verify then balance; 401 re-verifies; bank errors keep the state; handoff once, handoff failure; the balance gate makes no request; bank client paths, headers and errors; every tool in every state; web callers, token grants, the 32-character secret, the CSP; text next to a tool call never spoken; multiprocess counters add up across finished processes; outcomes and their flags; cost of a fixed usage; spans carry no date or phone; `traceparent` to the core bank; the call root has no parent; dates checked in `hear`, partial dates joined, the same date once, one check per turn, in-flight and concurrent de-duplication; locked and handed-off tools without the bank; a refused tool call is no provider failure and no fallback; half a date waits while the caller speaks; the quiet-line finalise timing and line-noise rule; one speech-to-text stream counted once |
+| `tests/test_call_id.py` | The call id is set and cleared, a late clear never wipes a newer call, a log line carries the call root's trace id |
+| `tests/test_corebank.py` | Against Postgres: service token required, secrets fail closed, lookup and verify, customer data needs a session for that customer, three wrong answers lock, last 4 digits only and customer scope, card block idempotent, dispute and duplicate, a locked caller can still raise a handoff, fault injection |
+| `tests/test_dates.py` | The parser on ISO, numeric day-first and month-first, spoken, abbreviated, filler-word, two-group year, digit-by-digit and partial dates; a date that is not the caller's ("my son was born in 2015") stays partial; a split utterance joined |
+| `tests/test_e2e_voice.py` | Opt-in (`E2E=1`): a real call to the running stack as Aarav by synthesised voice; checks the spoken balance against the core bank and that the verified and balance lines are each said once |
+| `tests/test_secrets.py` | The example-secret list matches `.env.example`; production refuses each example value, ignoring case and spaces; dev accepts them; the favicon is an empty 204 |
+| `tests/test_unit.py` | The seed is deterministic; demo callers and scenarios; no negative balances, unique numbers; masking keeps the last 4; JSON log lines mask fields; faults; status page provisioning twice leaves no duplicates; the Phoenix key one-shot sends the admin secret only to Phoenix and deletes old keys first |

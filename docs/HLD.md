@@ -1,0 +1,411 @@
+# Vaani: high-level design
+
+What the system is, where it runs, and how one call moves through it. This describes the code as it is on 2 Dec 2026, not the plan. The module-level detail is in [LLD.md](LLD.md). Why each big choice was made is in [decisions/](decisions/).
+
+## 1. Purpose and scope
+
+Vaani answers the phone for Gyaan Bank, a made-up bank. Today a caller can:
+
+- call from a browser and be greeted by first name, from caller ID;
+- say their date of birth, which code reads and the core bank checks (three wrong dates lock phone banking);
+- hear the balance of every account they hold, joint accounts included;
+- ask for a person at any point, even when locked, and get a handoff ticket reference.
+
+Anything else gets a short LLM answer saying what Vaani can do today.
+
+**In scope of this document:** the call page, LiveKit, the agent, the mock core bank, Postgres, the observability stack, and the single production server.
+
+**Built in the core bank but not used by the agent yet:** transactions, cards, card block, loans, disputes and complaints. There are no agent tools for them. Hindi and Hinglish are not in the agent yet (speech to text runs Nova-3 `en-IN`). There is no phone line: callers use WebRTC from the browser.
+
+## 2. System context
+
+```mermaid
+flowchart LR
+    caller(["Caller in a browser"])
+    subgraph srv["One Vultr server"]
+        nginx["nginx + TLS"]
+        web["Call page and token service"]
+        lk["LiveKit media server"]
+        agent["Vaani agent"]
+        bank["Mock core bank API"]
+        db[("Postgres")]
+        obs["Observability: Alloy, Prometheus, Loki, Tempo, Grafana, Phoenix, Uptime Kuma"]
+    end
+    dg["Deepgram: speech to text and text to speech"]
+    groq["Groq: LLM"]
+    oai["OpenAI: LLM fallback"]
+    oncall(["On-call engineer"])
+
+    caller -- "HTTPS: page and token" --> nginx
+    caller -- "WSS signalling via nginx, then UDP or TCP media and TURN" --> lk
+    nginx --> web
+    nginx --> lk
+    lk <--> agent
+    agent -- "HTTP, service token, session" --> bank
+    bank --> db
+    agent -- "audio stream, text" --> dg
+    agent -- "chat completions" --> groq
+    agent -. "only when Groq fails" .-> oai
+    agent & bank & web -- "OTLP spans, JSON logs, metrics" --> obs
+    oncall -- "HTTPS via nginx" --> obs
+```
+
+| Actor | Role | Where |
+|---|---|---|
+| Caller | Picks a demo customer on the call page, talks to Vaani over WebRTC | Browser (Chrome or Firefox) |
+| nginx | TLS for six host names, reverse proxy to services bound to 127.0.0.1, an ops login for traces and status | Host |
+| Web service | Serves the call page, lists demo callers, mints a 15-minute LiveKit token per call | Container `web`, port 8200 |
+| LiveKit | Media server: rooms, WebRTC, TURN | Container `livekit`, host network in production |
+| Agent | One job process per call: speech to text, LLM with three tools, text to speech, the identity state machine | Container `agent` |
+| Deepgram | Nova-3 streaming speech to text (`en-IN`) and Aura-2 text to speech | Hosted |
+| Groq, OpenAI | `openai/gpt-oss-120b` on Groq first, `gpt-4.1-mini` on OpenAI behind it | Hosted |
+| Core bank | Mock core-banking API: caller lookup, date-of-birth check with lockout, customer-bound sessions, accounts, tickets, fault injection | Container `corebank`, port 8100 |
+| Postgres | The seeded bank: 200 customers, about 43,000 transactions | Container `db` |
+| Observability | Metrics, logs, traces, LLM spans, alerts, status page | Seven containers, see section 7.5 |
+
+## 3. Components
+
+```mermaid
+flowchart TB
+    subgraph browser["Browser"]
+        page["index.html + call.js + vendored livekit-client"]
+    end
+    subgraph web["web container"]
+        token["POST /token: room call-xxxx, phone in token attributes"]
+    end
+    subgraph agentc["agent container"]
+        worker["AgentServer worker: 2 warm processes, serves :9464/metrics"]
+        subgraph job["job process, one per call"]
+            vaani["Vaani agent: stt_node, llm_node, on_user_turn_completed"]
+            callsm["Call: auth state machine"]
+            dates["dates.parse"]
+            speech["speech.LINES templates"]
+            bankc["Bank client, 3 s timeout"]
+            fb["LLM FallbackAdapter: Groq then OpenAI"]
+            vad["Silero VAD, local"]
+        end
+    end
+    subgraph cb["corebank container"]
+        api["FastAPI routes /v1/..."]
+        faults["Fault injection /admin/faults"]
+    end
+    db[("Postgres")]
+
+    page --> token
+    page <--> lk["LiveKit"]
+    lk <--> worker
+    worker --> job
+    vaani --> callsm
+    callsm --> dates
+    callsm --> speech
+    callsm --> bankc
+    vaani --> fb
+    vaani --> vad
+    bankc -- "x-call-id, traceparent, Bearer token" --> api
+    api --> faults
+    api --> db
+```
+
+| Component | Code | Responsibility |
+|---|---|---|
+| Call page | `src/voice_banking_agent/web/` | Caller picker, joins the room, plays Vaani's audio. Strict CSP: scripts and styles only from its own origin, connections only to itself and LiveKit |
+| Token service | `web/app.py` | Accepts only the ten demo phone numbers. Makes the room name (`call-` + 12 hex characters), which is the `call_id` everywhere |
+| Agent worker | `agent/main.py` | Keeps two warm job processes, dispatches one per new room, serves the summed metrics of all job processes |
+| Vaani (per call) | `agent/main.py` | Wires Deepgram, the LLM adapter, VAD and the tools into an `AgentSession`. Checks a spoken date in code before the LLM sees the turn |
+| Call state machine | `agent/auth.py` | UNKNOWN / UNVERIFIED / VERIFIED / LOCKED / HANDED_OFF. Every tool's gate. Picks the template line |
+| Date parser | `agent/dates.py` | Reads a date of birth out of a transcript ("twelfth of April, nineteen ninety", "12/04/1990", eight digits) |
+| Templates | `agent/speech.py` | Every line that carries a fact. Rupees read in lakh and crore, references digit by digit |
+| Bank client | `agent/bank.py` | The only path to bank data. One span, one metric and one log line per request |
+| Core bank | `corebank/app.py` | Service token, per-customer session bound to the call, ownership checks in SQL, only last 4 digits leave it, lockout after three wrong answers |
+| Telemetry | `telemetry.py`, `agent/metrics.py` | JSON logs with `call_id` and `trace_id`, masking, OTLP spans, Prometheus multiprocess metrics for the agent |
+
+## 4. Deployment
+
+### 4.1 Production
+
+One Vultr `vc2-4c-8gb` in Delhi NCR (4 vCPU, 8 GB, $40 a month), Ubuntu, Docker Compose project `voice-banking-agent`, files `compose.yaml` + `compose.prod.yaml` ([decision 5](decisions/0005-hosting-and-capacity.md)).
+
+```mermaid
+flowchart TB
+    internet(["Internet: callers, on-call"])
+    subgraph host["Vultr host 139.84.165.73, ufw"]
+        nginx["nginx :80 / :443, certbot certificate for 6 names"]
+        subgraph hostnet["host network"]
+            lk["livekit: signalling 127.0.0.1:7880, metrics 127.0.0.1:6789, media 50000-60000/udp, 7881/tcp, TURN 3478/udp, 5349/tcp, relay 30000-40000/udp"]
+        end
+        bridge["nginx 172.30.0.1:6789: /metrics only, Alloy only"]
+        subgraph proj["project network 172.30.0.0/24"]
+            web["web :8200"]
+            agent["agent :9464 metrics"]
+            corebank["corebank :8100"]
+            db[("db :5432")]
+            alloy["alloy 172.30.0.10"]
+            prom["prometheus :9090"]
+            loki["loki :3100"]
+            tempo["tempo :3200"]
+            grafana["grafana :3000"]
+            phoenix["phoenix :6006"]
+            uptime["uptime :3001"]
+        end
+        subgraph sock["dockersock network, internal"]
+            proxy["docker socket proxy, read only"]
+        end
+    end
+
+    internet -- "443" --> nginx
+    internet -- "UDP media, TURN" --> lk
+    nginx -- "phone-banking-agent: 127.0.0.1:8200" --> web
+    nginx -- "lk.: 127.0.0.1:7880" --> lk
+    nginx -- "grafana.: 127.0.0.1:3300" --> grafana
+    nginx -- "traces.: ops login, 127.0.0.1:6006" --> phoenix
+    nginx -- "status.: ops login except /status/vaani, 127.0.0.1:3311" --> uptime
+    agent -- "wss://lk... via the public address" --> nginx
+    agent -- "media to the public address" --> lk
+    bridge --> lk
+    alloy --> bridge
+    agent --> corebank --> db
+    alloy --> proxy
+    alloy --> prom & loki & tempo & phoenix
+```
+
+| Host name | nginx sends it to | Access |
+|---|---|---|
+| `phone-banking-agent.gyaan.fun` | web, 127.0.0.1:8200 | Public |
+| `lk.phone-banking-agent.gyaan.fun` | LiveKit signalling, 127.0.0.1:7880 (websocket) | Public; a LiveKit token is needed to join |
+| `turn.phone-banking-agent.gyaan.fun` | nothing (404); the name is on the certificate for LiveKit's TURN/TLS | Public |
+| `grafana.phone-banking-agent.gyaan.fun` | Grafana, 127.0.0.1:3300 | Grafana login |
+| `traces.phone-banking-agent.gyaan.fun` | Phoenix, 127.0.0.1:6006 | Ops login (bcrypt htpasswd) and Phoenix's own sign-in |
+| `status.phone-banking-agent.gyaan.fun` | Uptime Kuma, 127.0.0.1:3311 | Ops login, except the public status page `/status/vaani` and its assets |
+
+| Port | Protocol | Open to | What |
+|---|---|---|---|
+| 22 | tcp | internet | SSH, keys only |
+| 80, 443 | tcp | internet | nginx; 80 redirects to 443 |
+| 7881 | tcp | internet | LiveKit media over TCP when UDP is blocked |
+| 3478 | udp | internet | TURN |
+| 5349 | tcp | internet | TURN over TLS, site certificate |
+| 50000-60000 | udp | internet | WebRTC media |
+| 30000-40000 | udp | internet | TURN relay |
+| 6789 on 172.30.0.1 | tcp | 172.30.0.10 only | LiveKit metrics bridge for Alloy |
+| 8100, 8200, 7880, 6789, 3300, 6006, 3311, 9090, 12345 | tcp | 127.0.0.1 only | Service ports behind nginx or for local use |
+
+Points that matter:
+
+- **LiveKit on the host network.** Publishing 10,000 UDP ports through Docker is slow, and callers must reach the public address. Signalling and metrics still listen on 127.0.0.1 only (`bind_addresses`).
+- **The agent is not on the host network.** It stays on the project network, so it can't reach the host's 127.0.0.1 services. It reaches LiveKit as a caller does: signalling through nginx at `wss://lk.phone-banking-agent.gyaan.fun`, media to the public address.
+- **Alloy has a fixed address** (172.30.0.10). Docker hands out dynamic addresses from .128-.254 only, so nothing can take it first. The firewall and nginx let only that address read LiveKit's metrics.
+- **TLS.** One Let's Encrypt certificate for all six names. LiveKit mounts only this certificate's `live/` and `archive/` folders for TURN; a certbot deploy hook restarts LiveKit on renewal.
+- **Secrets.** `.env` on the server, mode 600, `ENV=production`. Every service refuses to start while a shared secret still has its `.env.example` value.
+
+### 4.2 Local
+
+`make up` runs the same `compose.yaml` as project `voice-banking-agent-dev`. LiveKit runs in `--dev` mode on 127.0.0.1 with UDP 7882, and the agent shares LiveKit's network namespace (`network_mode: service:livekit`), so the 127.0.0.1 candidates LiveKit advertises reach it. Alloy scrapes the agent at `livekit:9464` and LiveKit at `livekit:6789`.
+
+## 5. One call, end to end
+
+Aarav Sharma calls, says his date of birth, asks for his balance and hangs up. The notes say what telemetry each step leaves. Every agent span hangs under the call's `voice.call` root; every log line carries `call_id` and that root's `trace_id`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Caller browser
+    participant W as Web
+    participant L as LiveKit
+    participant A as Agent job
+    participant D as Deepgram
+    participant G as Groq
+    participant B as Core bank
+    participant P as Postgres
+
+    C->>W: POST /token with the demo phone
+    W-->>C: LiveKit URL, token, room call-xxxx
+    Note over W: log "token issued" (phone masked to last 4), web HTTP span and metric
+    C->>L: join room (WSS signalling, then media)
+    L->>A: dispatch job to a warm process
+    Note over A: span voice.call starts, voice_calls_started_total +1
+    A->>A: read phone from the participant's attributes
+    A->>B: POST /v1/customers/lookup (phone in body)
+    B->>P: SELECT customer by phone
+    B-->>A: customer_id, first name, status active
+    Note over A,B: span corebank.lookup (client) with traceparent, corebank server and DB spans, voice_tool_seconds lookup, log "core bank call"
+    A->>A: state UNKNOWN to UNVERIFIED, greeting template
+    Note over A: llm_calls_avoided greeting, log "state change", voice.turn source template
+    A->>D: greeting text to Aura-2
+    D-->>A: audio
+    A->>L: Vaani speaks
+    C->>L: "twelfth of April, nineteen ninety"
+    L->>A: caller audio
+    A->>D: every frame streamed, finalise sent while the line is quiet
+    D-->>A: final transcript
+    A->>A: Silero VAD ends the turn, then on_user_turn_completed
+    A->>A: Call.hear: dates.parse gives 1990-04-12
+    Note over A: preemptive LLM request cancelled, log "date heard" (parts only)
+    A->>B: POST /v1/customers/{id}/verify (date in body)
+    B->>P: compare dob, reset failed_auth
+    B-->>A: verified, session bound to customer and call_id
+    Note over A,B: voice_auth_attempts ok, corebank.verify span, log "verify" ok, state VERIFIED
+    A->>D: "Thank you, Aarav, you're verified..."
+    A->>L: Vaani speaks
+    C->>L: "what's my balance?"
+    A->>A: hear() finds no date, the LLM answers
+    A->>G: chat completion with three tools
+    G-->>A: tool call get_balance (any text dropped)
+    Note over A,G: span llm.request, voice_provider_requests groq ok, voice_llm_request_seconds, quota gauges
+    A->>B: GET /v1/customers/{id}/accounts with x-customer-session
+    B->>P: SELECT accounts (last 4 digits only)
+    B-->>A: accounts and balances
+    A->>A: balance_line in lakh and thousand
+    A->>D: balance template to Aura-2
+    A->>L: Vaani speaks
+    Note over A: voice.turn source template, turn histograms, llm_calls_avoided balance
+    C->>L: hang up
+    L-->>A: participant left, session closes
+    A->>A: finish_call (once)
+    Note over A: outcome resolved, voice_calls_total, duration, usage, cost, voice.call ends, log "call ended", spans flushed
+```
+
+Where the telemetry goes:
+
+| Signal | Produced by | Path | Store |
+|---|---|---|---|
+| Agent metrics (`voice_*`, `llm_calls_avoided_total`) | each job process, into shared files | the worker serves the sum on :9464; Alloy scrapes every 15 s | Prometheus |
+| Core bank and web metrics (`http_server_request_duration_seconds`, `corebank_faults_injected_total`) | OpenTelemetry SDK | OTLP to Alloy, remote write | Prometheus |
+| Spans | agent, corebank, web, psycopg | OTLP to Alloy, attribute scrub, then all spans to Tempo, spans with `openinference.span.kind` to Phoenix | Tempo, Phoenix |
+| Span metrics and service graph | Tempo's metrics generator | remote write | Prometheus |
+| Logs | every service, JSON on stdout | Docker log, read by Alloy through the read-only socket proxy | Loki, with `call_id` and `trace_id` as structured metadata |
+| Health and certificate probes | Alloy blackbox exporter | scrape | Prometheus |
+| Host and per-service memory and CPU | Alloy unix and process exporters | scrape | Prometheus |
+
+## 6. Data flow and trust boundaries
+
+```mermaid
+flowchart LR
+    subgraph t0["Untrusted: internet"]
+        caller(["Caller"])
+    end
+    subgraph t1["Our server"]
+        web["Web"]
+        lk["LiveKit"]
+        agent["Agent"]
+        subgraph t2["Bank boundary: service token + session"]
+            bank["Core bank"]
+            db[("Postgres")]
+        end
+        subgraph t3["Telemetry: no caller content"]
+            obs["Alloy scrub, Tempo, Loki, Prometheus, Phoenix"]
+        end
+    end
+    subgraph t4["Third parties"]
+        dg["Deepgram"]
+        llm["Groq / OpenAI"]
+    end
+
+    caller -- "phone (demo list), voice" --> web
+    caller -- "voice" --> lk
+    web -- "phone inside the signed token" --> lk
+    lk -- "voice, phone attribute" --> agent
+    agent -- "all caller audio, every line Vaani speaks" --> dg
+    agent -- "transcripts and spoken lines in the chat history" --> llm
+    agent -- "phone, date of birth (request bodies only)" --> bank
+    bank -- "first name, balances, last 4 digits" --> agent
+    agent -- "ids, counts, timings, outcomes" --> obs
+    bank -- "ids, routes, status codes" --> obs
+```
+
+**What is personal data here, and where it may go:**
+
+| Data | May go to | Must never be in | How the code keeps it out |
+|---|---|---|---|
+| Phone number | web (request body), LiveKit token attribute, agent memory, core bank request body | URLs, spans, metric labels; logs beyond the last 4 digits | Lookup is a POST, never a path. `telemetry.mask` cuts any run of 10 or more digits to its last 4 in every log message and string field. The web log keeps `+XXXXXXXX0001` |
+| Date of birth | Deepgram (as audio and transcript), agent memory, core bank verify body | logs, spans, metric labels | Read in code (`dates.parse`) and checked directly. A turn the parser reads is ended with `StopResponse`, so the framework never adds it to the chat history. A date the parser misses goes to the LLM like any other words, and the LLM may pass it to `verify_date_of_birth`. Logs record only which parts were heard (`day,month,year`). `mask` also replaces ISO dates in any log line |
+| Transcripts and chat text | Deepgram, the LLM provider | logs, spans | The agent logs lengths and date parts only. The framework's own spans carry transcripts, so the framework gets a tracer provider with no exporter |
+| First name, balances, account last 4, ticket reference | Deepgram (text to speech), the caller, the LLM provider (Vaani's spoken lines join the chat history) | logs, spans, metrics | Templates are spoken with `session.say`; nothing logs the line |
+| Full account, card and loan numbers | nowhere outside the core bank | anywhere | SQL returns `right(account_no, 4)`; cards only exist as last 4 |
+| Caller's full name | web log (`caller` field, demo name) | spans, metrics | Not masked today; see the gap below |
+| `customer_id`, `call_id` | logs, span attributes | metric labels | Internal ids, not personal data on their own. No metric has a per-call or per-customer label |
+
+Defence in depth on the trace path: Alloy deletes `input.value`, `output.value`, `llm.input_messages.*`, `llm.output_messages.*`, `llm.prompts*`, `gen_ai.prompt*`, `gen_ai.completion*`, any `*.arguments` and any `lk.*transcript|text|content*` attribute before Tempo or Phoenix stores a span.
+
+**Known gaps** (true of the code today):
+
+- **Preemptive generation.** The framework may start an LLM request with the caller's words before `on_user_turn_completed` runs. When the turn holds a date, the agent cancels that request (`main.py:122-124`), but by then the transcript, date included, may already have reached the LLM provider. It is never kept in the chat history.
+- **Third parties see content.** Deepgram hears all caller audio; the LLM provider sees transcripts of non-date turns and Vaani's spoken lines, including balances. That is the residency problem in [COST.md section 6](COST.md#6-what-a-real-bank-deployment-adds).
+- **The web log carries the demo caller's full name** (`web/app.py:87`).
+- **Caller ID is chosen in the browser** from the demo list. The server only checks the number is one of the ten; a real deployment takes it from the phone network.
+
+## 7. Non-functional picture
+
+### 7.1 Latency
+
+The target is **p95 under 1.8 s** from the caller going quiet to Vaani's first audio. It is drawn on the Latency dashboard, but the page fires at 4.5 s ([runbook](runbooks/turn-latency.md)): ordinary turns sit above the target today. There is no per-stage budget written down in the repo; the table shows where the time goes, measured.
+
+| Stage | Metric | What it measures | Local p50 | Local p95 |
+|---|---|---|---|---|
+| Speech-to-text final | `voice_turn_stt_final_seconds` | end of speech to the final transcript | 0.45-0.50 s | about 0.7 s |
+| End of turn | `voice_turn_end_of_turn_seconds` | end of speech to the turn being committed (Silero VAD silence) | 0.63 s | 0.74 s |
+| LLM first token | `voice_turn_llm_ttft_seconds` | request to first chunk, LLM turns only | 0.30 s | 0.48 s |
+| Core bank | `voice_tool_seconds` | one request | lookup and verify under 0.1 s | under 0.1 s without a fault |
+| Text-to-speech first byte | `voice_turn_tts_ttfb_seconds` | text to first audio | 0.40 s | 0.49 s |
+| End to end | `voice_turn_e2e_seconds` | caller stops to Vaani speaks | template 0.98 s, LLM 1.17 s | about 2.8 s template, 3.9 s LLM (runbook) |
+
+The p50 figures are from the local Prometheus over 14 days, by `source` label. That window includes fault drills and scripted test calls, so the p95 column uses the runbook's figures for ordinary traffic where they exist. The stages overlap (speech-to-text final and end of turn both start at the end of speech), so they don't add up to end to end.
+
+Where the target is lost: on an LLM-routed turn the serial path is end of turn (about 0.6 s of VAD silence) + LLM first token (about 0.3 s, plus the rest of the reply, held until the stream ends) + core bank + text-to-speech first byte (about 0.4 s). The medians fit 1.8 s; the tail doesn't. The date-of-birth turn has no LLM reply (a preemptive request may start and is cancelled). Tuning levers, not yet done: shorter VAD silence, streaming the LLM reply by sentence (`main.py:233-234`), and a smaller model.
+
+### 7.2 Availability and single points of failure
+
+| Failure | Effect today | Handling |
+|---|---|---|
+| The server | Everything stops: voice, bank, telemetry, status page | None. One failure domain ([decision 5](decisions/0005-hosting-and-capacity.md)). Uptime Kuma runs on the same box, so nothing outside reports it |
+| Groq | LLM turns move to OpenAI | `FallbackAdapter`, 5 s per attempt, background recovery probe. Alert "Provider fallback or errors" |
+| OpenAI as well | LLM turns fail; date and template-only turns still work | None |
+| Deepgram | No speech in either direction: the call is dead | None. Self-hosted speech fallbacks are planned, not built ([decision 2](decisions/0002-free-and-self-hosted.md)) |
+| Core bank or Postgres | "I can't reach our banking system" line, outcome `bank_down`; at greeting the call ends after the line | 3 s client timeout. Alert "Core bank down" |
+| Core bank restart | Every session ends (per-process signing key); callers must verify again | The agent catches the 401 and asks for the date again |
+| LiveKit | No calls | Alert "LiveKit down" |
+| Agent worker | The worker is the container's main process, so its exit ends the container and the calls in it; no agent joins new rooms until Docker restarts it | Docker restart policy |
+
+### 7.3 Security
+
+- **Two layers at the bank.** A service token on every request, then a session from `/verify` signed with HMAC and bound to that customer, that `call_id` and 30 minutes, required on every customer route. A wrong or injected customer id fails even with the service token. The one exception is a plain handoff ticket, so a locked caller can still reach a person ([decision 4](decisions/0004-mock-core-bank.md)).
+- **Identity in code.** The LLM can't skip verification: every tool is declared in every state and the state machine refuses out-of-state calls with a fixed line. Tools take no customer id.
+- **Facts from templates.** No balance, date or reference is ever written by the LLM; any text it writes next to a tool call is dropped.
+- **Fail closed.** Missing or short secrets stop the core bank (16+ characters) and the web service (LiveKit secret 32+). In production the agent, core bank and web refuse to start while any of the eight `.env.example` secret values is set; `make up` refuses them for every service, Postgres, Grafana and Phoenix included.
+- **Network.** Every container port binds to 127.0.0.1; nginx is the only public entry. The Docker socket is behind a read-only proxy on an internal network only Alloy joins. LiveKit's metrics reach Alloy through a one-path nginx bridge for one address.
+- **Browser.** Strict CSP, livekit-client vendored with an integrity hash, no third-party scripts.
+- **Ops.** Traces and status sit behind a bcrypt ops login; Phoenix also has its own sign-in; Alloy delivers spans with its own expiring Phoenix key, never the admin secret.
+- **Open points.** `/token` has no rate limit or call cap, so anyone who reaches the page can start calls and spend provider credit. Every app container loads `.env`, so it also sees the SMTP and Phoenix values.
+
+### 7.4 Scaling path
+
+Two calls can start at the same instant (two warm processes); the box has not been load-tested beyond that. Agent memory peaked at 963 MiB with two warm processes against a 1408 MiB limit.
+
+The next steps are in [COST.md section 4](COST.md#4-monthly-totals) and [decision 5](decisions/0005-hosting-and-capacity.md):
+
+| Calls a month | Shape |
+|---|---|
+| 100 (today) | one `vc2-4c-8gb`, everything on it |
+| 10,000 | LiveKit and the agent on a dedicated-CPU node; Postgres, core bank and observability on a second |
+| 100,000 | 3 agent nodes, a LiveKit/SIP node, a Postgres node, an observability node |
+| 1,000,000 | 8 agent nodes, 2 LiveKit/SIP, Postgres primary and replica, Redis for multi-node LiveKit, 2 observability nodes; Deepgram and Groq contracts instead of list limits |
+
+Code limits that bind before the hardware does: the core bank keeps faults and its session signing key in process memory, so it can run only one process today (`corebank/app.py:73-75`, `corebank/faults.py:25`).
+
+### 7.5 Observability
+
+The aim is that a production problem can be explained from telemetry alone: a dashboard shows when, the call's logs show what, its trace shows where, a runbook says what to do ([decision 3](decisions/0003-observability-stack.md)).
+
+- **Seven dashboards** in Grafana folder "voice-banking-agent": Calls, Voice latency, Providers, Cost, Core bank, Infra, LiveKit.
+- **Nine alerts**, Grafana-managed, each with a runbook in [runbooks/](runbooks/README.md): turn latency, HTTP error rate, provider fallback, auth lock spike, core bank down, host memory, host disk, LiveKit down, certificate expiry. Thresholds are in [LLD section 6.5](LLD.md#65-alert-rules).
+- **One trace per call**: `voice.call` with `voice.turn`, `llm.request` and `corebank.*` children; `traceparent` carries it into the core bank's server and database spans.
+- **Phoenix** gets only `voice.call` and `llm.request`: model, tokens, first-token time, tool names, never the prompt or reply.
+- **Retention** 14 days everywhere (metrics also capped at 1 GB).
+- **Memory**: container limits add up to 5504 MiB, with 1152 MiB of the 6656 MiB cap held back for the banking phase.
+
+## 8. Key decisions
+
+- [0001 Cascaded pipeline](decisions/0001-cascaded-pipeline.md): speech to text, LLM with tools, text to speech, so identity and bank rules sit in code between hearing and acting.
+- [0002 Hosted free tiers for the models, self-hosted for the rest](decisions/0002-free-and-self-hosted.md): Deepgram and Groq, OpenAI as the LLM fallback; LiveKit, Postgres, the bank and observability on our box.
+- [0003 Observability stack](decisions/0003-observability-stack.md): OpenTelemetry, Alloy, Prometheus, Loki, Tempo, Grafana, Phoenix, Uptime Kuma.
+- [0004 A separate mock core bank with fault injection](decisions/0004-mock-core-bank.md): service token plus a per-customer session, ownership in SQL, last 4 digits only, the bank owns lockout.
+- [0005 One Vultr server, sized by measured memory](decisions/0005-hosting-and-capacity.md): one 8 GB box for all 13 containers, and when to split it.
