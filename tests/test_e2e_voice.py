@@ -10,11 +10,13 @@ correct date of birth, so it never uses up Aarav's attempts.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import secrets
 import time
+from types import SimpleNamespace
 
 import aiohttp
 import httpx
@@ -51,10 +53,10 @@ def expected_balance() -> tuple[str, dict, dict]:
     return rupees_in_words(str(accounts[0]["balance"])), who, ver
 
 
-async def synthesise(session: aiohttp.ClientSession, text: str) -> bytes:
+async def synthesise(session: aiohttp.ClientSession, text: str, model: str = "aura-2-thalia-en") -> bytes:
     async with session.post(
         "https://api.deepgram.com/v1/speak",
-        params={"model": "aura-2-thalia-en", "encoding": "linear16", "sample_rate": str(RATE), "container": "none"},
+        params={"model": model, "encoding": "linear16", "sample_rate": str(RATE), "container": "none"},
         headers={"Authorization": f"Token {os.environ['DEEPGRAM_API_KEY']}"},
         json={"text": text},
     ) as r:
@@ -62,14 +64,17 @@ async def synthesise(session: aiohttp.ClientSession, text: str) -> bytes:
         return await r.read()
 
 
-async def say(source, pcm: bytes) -> None:
-    """Publish 16-bit mono PCM at real-time pace, then 2 s of silence so the agent's VAD ends the turn."""
+async def say(source, pcm: bytes, rec=None) -> None:
+    """Publish 16-bit mono PCM at real-time pace, then 2 s of silence so the agent's VAD ends the turn.
+    `rec` (the demo recorder) gets each 10 ms frame as it is published."""
     from livekit import rtc
 
     pcm += b"\0" * (RATE * 2 * 2)
     step = RATE // 100 * 2  # 10 ms
     start = time.monotonic()
     for i, off in enumerate(range(0, len(pcm) - step + 1, step)):
+        if rec:
+            rec.caller(pcm[off : off + step])
         await source.capture_frame(rtc.AudioFrame(pcm[off : off + step], RATE, 1, RATE // 100))
         await asyncio.sleep(max(0, start + (i + 1) * 0.01 - time.monotonic()))
 
@@ -82,21 +87,19 @@ async def wait_for(transcript: list[str], phrase: str, timeout: float) -> None:
         await asyncio.sleep(0.2)
 
 
-async def call_and_listen(
-    expected: str,
-    phone: str = AARAV,
-    dob_words: str = "the twelfth of April, nineteen ninety",
-    question: str = "What's my balance?",
-    then: tuple[tuple[str, str], ...] = (),
-    after_dob: str = "help you today",
-):
+@contextlib.asynccontextmanager
+async def voice_call(phone: str, rec=None, web: str | None = None):
+    """Join a call like the browser does. Yields transcript (Vaani's own words, one entry per segment, updated in
+    place), heard (this test's speech to text of the call audio), source (publish caller audio with say), http and
+    ended (set when the call drops). `rec` (the demo recorder) is given Vaani's received audio as it arrives."""
     from livekit import rtc
 
-    transcript: list[str] = []  # Vaani's own words, one entry per segment, updated in place
+    transcript: list[str] = []
     segments: dict[str, int] = {}
-    heard: list[str] = []  # this test's speech to text of the call audio
+    heard: list[str] = []
+    ended = asyncio.Event()
     async with aiohttp.ClientSession() as http:
-        async with http.post(f"{WEB}/token", json={"phone": phone}) as r:
+        async with http.post(f"{web or WEB}/token", json={"phone": phone}) as r:
             r.raise_for_status()
             join = await r.json()
 
@@ -118,7 +121,10 @@ async def call_and_listen(
 
         async def pump(track) -> None:
             async for ev in rtc.AudioStream(track, sample_rate=RATE, num_channels=1):
-                await stt.send_bytes(bytes(ev.frame.data))
+                data = bytes(ev.frame.data)
+                if rec:
+                    rec.vaani(data)
+                await stt.send_bytes(data)
 
         async def read_stt() -> None:
             async for msg in stt:
@@ -153,6 +159,9 @@ async def call_and_listen(
             if track.kind == rtc.TrackKind.KIND_AUDIO:
                 tasks.append(asyncio.create_task(pump(track)))
 
+        room.on("disconnected", lambda *_: ended.set())
+        room.on("participant_disconnected", lambda *_: ended.set())  # the only other participant is Vaani
+
         tasks.append(asyncio.create_task(read_stt()))
         await room.connect(join["url"], join["token"])
         source = rtc.AudioSource(RATE, 1)
@@ -160,6 +169,27 @@ async def call_and_listen(
             rtc.LocalAudioTrack.create_audio_track("mic", source),
             rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE),
         )
+        try:
+            yield SimpleNamespace(transcript=transcript, heard=heard, source=source, http=http, ended=ended)
+        finally:
+            await room.disconnect()
+            await stt.send_str(json.dumps({"type": "CloseStream"}))
+            await asyncio.sleep(1)
+            await stt.close()
+            for t in tasks:
+                t.cancel()
+
+
+async def call_and_listen(
+    expected: str,
+    phone: str = AARAV,
+    dob_words: str = "the twelfth of April, nineteen ninety",
+    question: str = "What's my balance?",
+    then: tuple[tuple[str, str], ...] = (),
+    after_dob: str = "help you today",
+):
+    async with voice_call(phone) as call:
+        transcript, source, http = call.transcript, call.source, call.http
         try:
             await wait_for(transcript, "date of birth", 20)
             await say(source, await synthesise(http, f"My date of birth is {dob_words}."))
@@ -173,14 +203,7 @@ async def call_and_listen(
             await asyncio.sleep(3)  # catch anything spoken after the balance line
         except TimeoutError:
             pass  # the assertions below report what was heard
-        finally:
-            await room.disconnect()
-            await stt.send_str(json.dumps({"type": "CloseStream"}))
-            await asyncio.sleep(1)
-            await stt.close()
-            for t in tasks:
-                t.cancel()
-    return transcript, heard
+    return transcript, call.heard
 
 
 def test_balance_call_by_voice():

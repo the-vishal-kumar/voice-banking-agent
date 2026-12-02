@@ -3,7 +3,7 @@ SHELL := /bin/bash
 export GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMPOSE := docker compose
 
-.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e eval fault-slow fault-clear fault-traffic phoenix-key uptime-provision uptime-check prune prod-nginx prod-cert prod-cert-hook
+.PHONY: help env check-secrets up down seed ps logs test lint fmt agent e2e demo-record eval fault-slow fault-clear fault-traffic phoenix-key uptime-provision uptime-check prune prod-nginx prod-cert prod-cert-hook
 
 help: ## list commands
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -62,6 +62,10 @@ agent: ## run the voice agent on the host instead of in compose (fallback if con
 
 e2e: ## voice test against the running stack: calls as Aarav and listens for the balance (uses provider credits)
 	E2E=1 uv run --env-file .env pytest -q tests/test_e2e_voice.py
+
+WEB_URL ?= https://phone-banking-agent.gyaan.fun
+demo-record: ## record docs/DEMO.md scripts 1-9 as audio in demo/recordings (DEMO_SCRIPT=3, WEB_URL=...; run make seed FIRST, it does not reseed; uses provider credits)
+	WEB_URL=$(WEB_URL) uv run --env-file .env python tests/demo_record.py $(DEMO_SCRIPT)
 
 eval: ## text-mode eval: 15 scenarios with the real LLM against the local core bank (reseeds first; uses provider credits)
 	CORE_BANK_URL=http://localhost:8100 uv run --env-file .env python -m voice_banking_agent.evals.run $(EVAL_ARGS)
