@@ -41,12 +41,13 @@ def post(client, phone=AARAV, ip=None, **extra):
 def test_callers_shape(client):
     callers = client.get("/callers").json()
     assert len(callers) == 10
-    assert set(callers[0]) == {"name", "phone", "scenario", "language"}
+    assert set(callers[0]) == {"name", "phone", "scenario", "language", "dob"}
     assert callers[0] == {
         "name": "Aarav Sharma",
         "phone": AARAV,
         "scenario": "Balance and spends",
         "language": "en",
+        "dob": "1990-04-12",
     }
 
 

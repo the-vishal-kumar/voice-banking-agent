@@ -102,8 +102,8 @@ def favicon():
 @app.get("/callers")
 def callers():
     return [
-        {"name": name, "phone": phone, "scenario": note, "language": language}
-        for name, phone, _dob, language, _city, note in DEMO_CALLERS
+        {"name": name, "phone": phone, "scenario": note, "language": language, "dob": dob}
+        for name, phone, dob, language, _city, note in DEMO_CALLERS
     ]
 
 

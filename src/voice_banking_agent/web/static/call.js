@@ -118,9 +118,12 @@ function showFacts() {
   $("f-phone").textContent = c ? c.phone : "";
   $("f-scenario").textContent = c ? c.scenario : "";
   $("f-language").textContent = c ? (LANG[c.language] || c.language) : "";
+  $("f-dob").textContent = c ? c.dob : "";
+  $("f-dob").parentElement.hidden = !(c && c.dob);
   $("f-scenario").parentElement.hidden = !(c && c.scenario);
   $("f-language").parentElement.hidden = !(c && c.language);
 }
+const fmtDate = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 async function loadCallers() {
   try {
     const res = await fetch("/callers");
@@ -131,6 +134,7 @@ async function loadCallers() {
         name: c.name, phone: c.phone,
         scenario: typeof c.scenario === "string" ? c.scenario : "",
         language: typeof c.language === "string" ? c.language : "",
+        dob: typeof c.dob === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.dob) ? fmtDate(c.dob) : "",
       }));
     if (!callers.length) throw new Error("callers");
     for (const c of callers) select.add(new Option(c.scenario ? `${c.name}, ${c.scenario}` : c.name, c.phone));

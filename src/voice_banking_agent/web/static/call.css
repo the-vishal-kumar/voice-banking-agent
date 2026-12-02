@@ -41,13 +41,12 @@ select:disabled, input:disabled { background: #e4e9f0; color: var(--muted); }
 .field { margin-top: var(--s2); }
 .facts { margin-top: var(--s2); display: grid; gap: var(--s1); }
 .facts div { display: flex; gap: var(--s1); }
-.facts dt { flex: none; width: 5.5rem; color: var(--muted); }
+.facts dt { flex: none; width: 7rem; color: var(--muted); }
 .facts dd { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-.hint { margin-top: var(--s1); color: var(--muted); }
 
 /* Call button */
 .dial { display: flex; justify-content: center; margin: var(--s3) 0 var(--s2); }
-#call { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 8rem; height: 8rem; padding: var(--s1); border: 0; border-radius: 50%; background: var(--green); color: #fff; font: inherit; font-weight: 700; line-height: 1.25; text-align: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, .25); transition: background-color .15s; }
+#call { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 8rem; height: 8rem; padding: var(--s1); border: 0; border-radius: 50%; background: var(--green); color: #fff; font: inherit; font-weight: 700; line-height: 1.25; text-align: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
 #call:hover:not(:disabled) { background: #125c27; }
 #call.hangup { background: var(--red); }
 #call.hangup:hover:not(:disabled) { background: #a81a1a; }
@@ -71,7 +70,6 @@ select:disabled, input:disabled { background: #e4e9f0; color: var(--muted); }
 @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.6); } }
 @media (prefers-reduced-motion: reduce) {
   #status.s-speaking::before { animation: none; }
-  #call { transition: none; }
 }
 
 /* Alert (empty = takes no room) */
