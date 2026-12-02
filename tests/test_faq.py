@@ -154,3 +154,9 @@ def test_empty_and_unsure_fail():
 def test_kyc_words_a_caller_uses_find_the_kyc_policy(query):
     r = faq.search(query)
     assert r.hit and r.ids[0].startswith("kyc#"), (query, r)
+
+
+def test_expired_kyc_finds_how_to_update():
+    # demo script 6: the "how" bullet must be among the sources, not only the "overdue" one
+    r = search("My KYC expired, what do I do?")
+    assert r.hit and "kyc#kyc-know-your-customer-3" in r.ids, r
