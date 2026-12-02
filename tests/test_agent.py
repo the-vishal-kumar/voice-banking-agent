@@ -766,7 +766,7 @@ def test_finalise_only_in_quiet_at_most_once_a_second(monkeypatch):
     flushes: list[float] = []
     stream = SimpleNamespace(flush=lambda: flushes.append(clock["t"]))
     _STTPipelineContextVar.set(SimpleNamespace(_recognize_stream=stream))
-    session = SimpleNamespace(user_state="listening")
+    session = SimpleNamespace(user_state="listening", userdata=SimpleNamespace(finalised=0))
 
     def frame(level: int) -> rtc.AudioFrame:
         import array
@@ -787,5 +787,51 @@ def test_finalise_only_in_quiet_at_most_once_a_second(monkeypatch):
         return [f async for f in agent_main._finalise_in_quiet(audio(), session)]
 
     assert len(asyncio.run(run())) == len(plan)  # every frame passes through
-    # quiet from 1.0 s: finalise at 1.3 s and a second later; none during speech; again 0.3 s into the next quiet
-    assert [round(t, 1) for t in flushes] == [1.3, 2.3, 4.3]
+    # quiet from 1.0 s: finalise at 1.3 s, then every 0.5 s; none during speech; again 0.3 s into the next quiet
+    assert [round(t, 1) for t in flushes] == [1.3, 1.8, 2.3, 2.8, 4.3]
+    assert session.userdata.finalised == 5
+
+
+def test_finalise_counts_line_noise_before_the_first_word_as_quiet(monkeypatch):
+    """Before the caller has said anything, a noisy line (peak 150, about -47 dBFS) is still quiet."""
+    from types import SimpleNamespace
+
+    from livekit import rtc
+    from livekit.agents.voice.audio_recognition import _STTPipelineContextVar
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(agent_main.time, "monotonic", lambda: clock["t"])
+    flushes: list[float] = []
+    _STTPipelineContextVar.set(SimpleNamespace(_recognize_stream=SimpleNamespace(flush=lambda: flushes.append(1))))
+    session = SimpleNamespace(user_state="listening", userdata=SimpleNamespace(finalised=0))
+
+    async def audio():
+        import array
+        import random
+
+        for _ in range(110):  # 1.1 s of noise
+            yield rtc.AudioFrame(
+                array.array("h", [random.randint(-150, 150) for _ in range(160)]).tobytes(), 16000, 1, 160
+            )
+            clock["t"] += 0.01
+
+    async def run():
+        return [f async for f in agent_main._finalise_in_quiet(audio(), session)]
+
+    asyncio.run(run())
+    assert len(flushes) == 2  # at 0.3 s and about 0.8 s
+
+
+def test_speech_to_text_stream_counted_once():
+    """Usage reports every few seconds and at each finalise are one Deepgram request, not many."""
+    from types import SimpleNamespace
+
+    from livekit.agents import utils
+
+    stt = utils.EventEmitter()
+    agent_main._watch_speech(stt, "stt")
+    counter = metrics.provider_requests.labels("deepgram", "stt", "ok")
+    before = counter._value.get()
+    for rid in ("a", "a", "a", "b"):
+        stt.emit("metrics_collected", SimpleNamespace(request_id=rid))
+    assert counter._value.get() - before == 2

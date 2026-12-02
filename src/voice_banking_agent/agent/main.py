@@ -144,7 +144,12 @@ class Vaani(Agent):
         """
         async for ev in Agent.default.stt_node(self, _finalise_in_quiet(audio, self.session), model_settings):
             if isinstance(ev, lk_stt.SpeechEvent) and ev.alternatives and ev.alternatives[0].text:
-                _log_date_parts(self.session, "stt " + ev.type.value, ev.alternatives[0].text)
+                _log_date_parts(
+                    self.session,
+                    "stt " + ev.type.value,
+                    ev.alternatives[0].text,
+                    finalised=self.session.userdata.finalised,
+                )
             yield ev
 
     def llm_node(self, chat_ctx, tools, model_settings):
@@ -152,9 +157,10 @@ class Vaani(Agent):
         return drop_text_on_tool_turns(stream, self.session.llm)
 
 
-QUIET_FINALISE_EVERY_S = 1.0  # at most this long between a finalise and the caller's first word
+QUIET_FINALISE_EVERY_S = 0.5  # at most this long between a finalise and the caller's first word
 QUIET_FOR_S = 0.3  # the line has been quiet this long, so a finalise never cuts a word
-QUIET_RATIO = 0.1  # quiet = peak under a tenth of the loudest peak heard on this call
+QUIET_RATIO = 0.1  # quiet = peak under a tenth of the loudest peak heard on this call ...
+QUIET_FLOOR = 300  # ... and never under this (about -40 dBFS), so line noise before the first word still counts
 
 
 async def _finalise_in_quiet(audio, session):
@@ -164,13 +170,13 @@ async def _finalise_in_quiet(audio, session):
     # this does nothing and segments fall where Deepgram puts them, as before.
     from livekit.agents.voice.audio_recognition import _STTPipelineContextVar
 
-    loudest, quiet_since, last = 300, None, 0.0
+    loudest, quiet_since, last = 0, None, 0.0
     async for frame in audio:
         now = time.monotonic()
         data = frame.data
         peak = max(max(data), -min(data)) if len(data) else 0
         loudest = max(loudest, peak)
-        quiet_since = (quiet_since or now) if peak < QUIET_RATIO * loudest else None
+        quiet_since = (quiet_since or now) if peak < max(QUIET_FLOOR, QUIET_RATIO * loudest) else None
         if (
             quiet_since is not None
             and now - quiet_since >= QUIET_FOR_S
@@ -181,6 +187,7 @@ async def _finalise_in_quiet(audio, session):
             if stream is not None:
                 stream.flush()  # Deepgram: send what is buffered, then Finalize
                 last = now
+                session.userdata.finalised += 1
         yield frame
 
 
@@ -399,8 +406,17 @@ def _build_llm() -> lk_llm.LLM:
 def _watch_speech(instance, kind: str) -> None:
     """Deepgram has no status hook: count each metrics report as ok and each error by its status code."""
 
+    streams: set[str] = set()
+
     @instance.on("metrics_collected")
-    def _ok(_ev) -> None:
+    def _ok(ev) -> None:
+        # speech to text is one streaming request per call that reports usage every few seconds (and at each
+        # finalise): count the stream once, by its request id
+        rid = getattr(ev, "request_id", None) if kind == "stt" else None
+        if rid:
+            if rid in streams:
+                return
+            streams.add(rid)
         metrics.provider_requests.labels("deepgram", kind, "ok").inc()
 
     @instance.on("error")

@@ -74,6 +74,7 @@ class Call:
         self.balance_served = False  # for the call's outcome (see outcome())
         self.bank_error = False
         self.turn = 0  # caller turns heard so far (hear())
+        self.finalised = 0  # speech-to-text finalises sent in quiet (main._finalise_in_quiet), for the logs
         self._dob_turn = -1
         self._checking: str | None = (
             None  # the date at the bank right now  # the caller turn of the last bank verify: at most one per turn
