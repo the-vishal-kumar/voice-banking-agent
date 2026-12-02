@@ -87,6 +87,7 @@ async def call_and_listen(
     phone: str = AARAV,
     dob_words: str = "the twelfth of April, nineteen ninety",
     question: str = "What's my balance?",
+    then: tuple[tuple[str, str], ...] = (),
 ):
     from livekit import rtc
 
@@ -131,6 +132,8 @@ async def call_and_listen(
         async def read_segment(reader, sender: str) -> None:
             # the agent publishes the caller's words under the caller's identity; both carry lk.transcribed_track_id
             if sender == room.local_participant.identity:
+                if os.environ.get("E2E_SHOW_CALLER") == "1":  # what Vaani heard the caller say, for debugging
+                    print("caller (as heard):", await reader.read_all())
                 return
             attrs = reader.info.attributes or {}
             key = attrs.get("lk.segment_id") or reader.info.stream_id
@@ -162,6 +165,10 @@ async def call_and_listen(
             await wait_for(transcript, "help you today", 20)
             await say(source, await synthesise(http, question))
             await wait_for(transcript, expected, 30)
+            for answer, phrase in then:  # later caller turns, each waiting for its line
+                await asyncio.sleep(1)
+                await say(source, await synthesise(http, answer))
+                await wait_for(transcript, phrase, 30)
             await asyncio.sleep(3)  # catch anything spoken after the balance line
         except TimeoutError:
             pass  # the assertions below report what was heard
@@ -209,3 +216,43 @@ def test_hindi_caller_due_date_by_voice():
     print(report)
     assert "help you today" in heard, report
     assert "loan emi of" in heard and "thats in three days" in heard, report
+
+
+ROHAN_DOB = "the twenty-seventh of January, nineteen eighty eight"
+MUTATES = pytest.mark.skipif(
+    os.environ.get("E2E_MUTATE") != "1",
+    reason="raises a dispute ticket for Rohan: E2E_MUTATE=1, then make seed",
+)
+
+
+@MUTATES
+@pytest.mark.parametrize(
+    "request_words",
+    [
+        "Swiggy charged me twice.",  # V3
+        pytest.param(
+            "Swiggy ne do baar paise kaat liye.",  # V14 (Hinglish, S2)
+            marks=pytest.mark.skip(
+                reason="the English test voice can't speak Hinglish: Vaani heard 'Swiggy and Dew Bar pays cut lie' "
+                "(2 Dec); V14 needs a human Hinglish speaker"
+            ),
+        ),
+    ],
+)
+def test_dispute_by_voice(request_words):
+    """V3 and V14: Rohan disputes the duplicate Swiggy charge by voice, confirms, and hears the ticket's last 4.
+    Mutates: a dispute ticket (a second run hears "There's already an open dispute"); reset with make seed."""
+    transcript, audio = asyncio.run(
+        call_and_listen(
+            "raise a dispute",
+            phone="+915000000003",
+            dob_words=ROHAN_DOB,
+            question=request_words,
+            then=(("Yes, please.", "ticket number ends in"),),
+        )
+    )
+    heard = normalise(" ".join(transcript))
+    report = f"\nVaani said: {' | '.join(transcript)}\nthe call audio: {' | '.join(audio)}"
+    print(report)
+    assert "i found swiggy" in heard, report
+    assert "ticket number ends in" in heard or "already an open dispute" in heard, report

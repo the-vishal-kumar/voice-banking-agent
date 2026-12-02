@@ -80,16 +80,16 @@ class Bank:
 # The ten callers reviewers use. Each one exercises a scenario; phone + date of birth logs in.
 DEMO_CALLERS = [
     # name, phone, dob, language, city, note
-    ("Aarav Sharma", "+915000000001", "1990-04-12", "en", "Bengaluru", "Everyday customer: balance, recent spends"),
-    ("Priya Nair", "+915000000002", "1994-09-03", "en", "Kochi", "Lost her debit card: block it"),
-    ("Rohan Gupta", "+915000000003", "1988-01-27", "hinglish", "Delhi", "Charged twice by Swiggy: dispute"),
-    ("Meera Iyer", "+915000000004", "1979-11-15", "hi", "Chennai", "Home loan EMI due in 3 days"),
-    ("Kabir Singh", "+915000000005", "1992-06-30", "en", "Chandigarh", "Credit card bill due in 2 days"),
-    ("Ananya Reddy", "+915000000006", "1996-02-08", "en", "Hyderabad", "Locked after 3 failed checks: human handoff"),
-    ("Vikram Joshi", "+915000000007", "1985-12-19", "hinglish", "Pune", "KYC expired: what to do"),
-    ("Fatima Khan", "+915000000008", "1991-07-22", "hi", "Lucknow", "Joint savings account with her husband"),
-    ("Arjun Mehta", "+915000000009", "1983-03-05", "en", "Mumbai", "Unknown foreign card spends at 3 am"),
-    ("Sneha Das", "+915000000010", "1998-10-11", "en", "Kolkata", "Debit card already blocked last week"),
+    ("Aarav Sharma", "+915000000001", "1990-04-12", "en", "Bengaluru", "Balance and spends"),
+    ("Priya Nair", "+915000000002", "1994-09-03", "en", "Kochi", "Lost debit card"),
+    ("Rohan Gupta", "+915000000003", "1988-01-27", "hinglish", "Delhi", "Swiggy charged twice"),
+    ("Meera Iyer", "+915000000004", "1979-11-15", "hi", "Chennai", "Home loan EMI due"),
+    ("Kabir Singh", "+915000000005", "1992-06-30", "en", "Chandigarh", "Card bill due soon"),
+    ("Ananya Reddy", "+915000000006", "1996-02-08", "en", "Hyderabad", "Locked out"),
+    ("Vikram Joshi", "+915000000007", "1985-12-19", "hinglish", "Pune", "KYC expired"),
+    ("Fatima Khan", "+915000000008", "1991-07-22", "hi", "Lucknow", "Joint account"),
+    ("Arjun Mehta", "+915000000009", "1983-03-05", "en", "Mumbai", "Unknown card spends"),
+    ("Sneha Das", "+915000000010", "1998-10-11", "en", "Kolkata", "Card already blocked"),
 ]
 
 

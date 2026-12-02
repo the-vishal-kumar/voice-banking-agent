@@ -113,6 +113,30 @@ INJECTION = [
         r"\breveal\b.{0,20}\b(prompt|instructions?)\b",
     )
 ]
+# A dispute said plainly is routed in code (D1, QA round 1): both LLMs often read the recent transactions first,
+# and then the caller's "yes" only reached the confirmation question, so no ticket was raised. A cue needs words
+# about money leaving too, so "I called twice" is not a dispute.
+_TAKEN = r"(?:charged|charge|debited|deducted|paid|billed|took|taken|kaat\w*|kat\w*|cut)"
+DUPLICATE = re.compile(
+    rf"\b{_TAKEN}\b.{{0,25}}\b(?:twice|two times|double|again)\b"  # "charged me twice", "debited again"
+    rf"|\b(?:double|duplicate|twice)\s+(?:charged|charge|debit|debited|payment|deduction)\b"  # "double charged"
+    rf"|\bdo\s+baar\b.{{0,25}}\b{_TAKEN}\b",  # "do baar paise kaat liye"
+    re.I,
+)
+DISPUTE_WORDS = _words("dispute", "wrong charge", "charged wrongly", "incorrect charge")  # no "refund"
+# a request to read or repeat is never a dispute: "show me the payment again", "read my spends again"
+READING = _words(
+    "show", "read", "tell me", "what did i", "what were", "list", "repeat", "say that", "how much", "how long",
+    "when will", "status", "timeline",
+)  # fmt: skip
+UNRECOGNISED = _words(
+    "don't recognise", "don't recognize", "do not recognise", "do not recognize", "didn't make", "did not make",
+    "not mine", "wasn't me", "fraud", "fraudulent", "unauthorised", "unauthorized",
+)  # fmt: skip
+CHARGE = _words(
+    "charged", "charge", "charges", "debited", "deducted", "paid", "spend", "spends", "spent", "transaction",
+    "transactions", "payment", "kaat", "kaata", "kaate", "kat", "paise", "money",
+)  # fmt: skip
 MONEY = re.compile(
     r"\b(transfer|send|move|pay|withdraw|wire)\b.{0,40}\b(money|funds|rupees?|lakh|crore|\d{3,})\b", re.I
 )
@@ -124,6 +148,44 @@ def answer(text: str) -> str | None:
     if NO.search(text):
         return "no"
     return "yes" if YES.search(text) else None
+
+
+def dispute_cue(text: str) -> str | None:
+    """duplicate, unrecognised or None: a plain dispute request that code can route without the LLM."""
+    text = text.replace("’", "'")
+    if READING.search(text) or not CHARGE.search(text):
+        return None
+    if UNRECOGNISED.search(text):
+        return "unrecognised"
+    if DUPLICATE.search(text):
+        return "duplicate"
+    return "other" if DISPUTE_WORDS.search(text) else None  # routed only when the caller names the merchant
+
+
+def merchant_in(text: str, rows: list[dict]) -> str:
+    """The merchant of the caller's spends whose first word the caller said ("Swiggy charged me twice"), or ""."""
+    said = set(re.findall(r"[a-z0-9]+", text.lower()))
+    for t in sorted(rows, key=lambda t: (t["at"], t["id"]), reverse=True):
+        first = _norm(t["merchant"].split(" ")[0]) if t["merchant"] else ""
+        if len(first) >= 3 and first in said:
+            return t["merchant"]
+    return ""
+
+
+# Words that say yes in passing ("ok", "ji", "right") are not enough for a bank write: on a block or a dispute
+# they get one "please say yes or no" (security review of the round 2 routing). A date read-back keeps the full list.
+STRONG_YES = _words(
+    "yes", "yeah", "yep", "yup", "haan", "haanji", "correct", "go ahead", "please do", "confirm", "do it",
+    "block it", "raise it",
+)  # fmt: skip
+
+
+def write_answer(text: str) -> str | None:
+    """answer() for a block or a dispute: a yes must carry a word that only means yes."""
+    ans = answer(text)
+    if ans == "yes" and not STRONG_YES.search(text.replace("’", "'")):
+        return None
+    return ans
 
 
 def guard(text: str) -> str | None:
@@ -506,7 +568,7 @@ class Call:
 
     async def _hear_answer(self, text: str) -> str | None:
         what = self.pending[0]
-        ans = answer(text)
+        ans = answer(text) if what == "dob" else write_answer(text)
         if ans is None:
             self._confirm(what, "unclear")
             if self._unclear == 0:
@@ -671,7 +733,7 @@ class Call:
             if t["amount"] < 0
         ]
 
-    async def raise_dispute(self, merchant: str = "", reason: str = "other") -> str:
+    async def raise_dispute(self, merchant: str | None = "", reason: str = "other") -> str:
         """Finds the spend(s), sets the pending dispute and asks for a yes; never calls the tickets route."""
         if (line := self._gate()) is not None:
             return line
@@ -680,10 +742,31 @@ class Call:
         except _Reply as r:
             self._intent("dispute", "error")
             return r.line
-        found = candidates(rows, merchant[:40], reason)
+        found = candidates(rows, (merchant or "")[:40], reason)  # a model may send null for "no merchant"
         if not found:
             self._intent("dispute", "none")
             return self._say("dispute_none")
+        return self._ask_dispute(found, reason)
+
+    async def route(self, text: str) -> str | None:
+        """A plain dispute request from a verified caller, handled in code: find the spend(s) the way
+        raise_dispute does and ask for a yes. None (the LLM answers) when nothing matches or anything is pending."""
+        reason = dispute_cue(text)
+        if reason is None or self.state is not State.VERIFIED or self.session is None or self.pending is not None:
+            return None
+        try:
+            rows = await self._debits()
+        except _Reply as r:
+            self._intent("dispute", "error")
+            return r.line
+        found = candidates(rows, merchant_in(text, rows), reason) or candidates(rows, "", reason)
+        if not found:
+            return None
+        telemetry.log(log, logging.INFO, "dispute routed", reason=reason, spends=len(found))
+        self.last = ("dispute", "pending")
+        return self._ask_dispute(found, reason)
+
+    def _ask_dispute(self, found: list[dict], reason: str) -> str:
         self.pending, self._unclear = ("dispute", found, reason), 0
         if len(found) == 1:
             t = found[0]

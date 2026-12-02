@@ -24,7 +24,10 @@ h1, h2, p, dl, dd { margin: 0; }
 .panel { min-width: 0; background: var(--card); border: 1px solid var(--soft); border-radius: .75rem; padding: var(--s3); box-shadow: 0 1px 2px rgba(11, 59, 111, .08); }
 .panel h2 { font-size: 1.25rem; line-height: 2rem; font-weight: 600; margin-bottom: var(--s1); }
 @media (min-width: 56rem) {
-  .layout { grid-template-columns: 24rem minmax(0, 1fr); grid-template-areas: "card transcript" "results transcript"; align-items: start; }
+  /* results sit above the conversation, so a new card is in view during a call; DOM (tab) order stays card,
+     transcript, results */
+  .layout { grid-template-columns: 24rem minmax(0, 1fr); grid-template-areas: "card results" "card transcript"; align-items: start; }
+  #results { max-height: 13rem; overflow-y: auto; }
   .area-card { grid-area: card; }
   .area-transcript { grid-area: transcript; }
   .area-results { grid-area: results; }
@@ -81,7 +84,8 @@ select:disabled, input:disabled { background: #e4e9f0; color: var(--muted); }
 .empty { color: var(--muted); }
 .logwrap .empty { align-self: center; justify-self: center; text-align: center; padding: var(--s2); z-index: 1; pointer-events: none; }
 #transcript { height: 22rem; overflow-y: auto; padding: var(--s1); border: 1px solid var(--soft); border-radius: .5rem; background: var(--page); }
-@media (min-width: 56rem) { #transcript { height: 32rem; } }
+@media (min-width: 56rem) { #transcript { height: 22rem; } }
+@media (max-width: 30rem) { .wrap { padding: 0 var(--s1); } .panel { padding: var(--s2); } }
 .line { width: fit-content; max-width: 85%; margin-bottom: var(--s1); padding: var(--s1) var(--s2); border-radius: 1rem; overflow-wrap: anywhere; }
 .line .who { display: block; font-size: .875rem; line-height: 1.5; font-weight: 700; }
 .line.caller { margin-left: auto; background: var(--navy); color: #fff; border-bottom-right-radius: .25rem; }

@@ -291,7 +291,8 @@ def merchant_name(description: str) -> str:
 
 def refs_words(ticket_nos: list[str]) -> str:
     words = [digits_in_words("".join(c for c in t if c.isdigit())[-4:]) for t in ticket_nos]
-    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+    # "; " between refs: a comma would join two refs into one run of 8 digit words, which reads as a full number
+    return words[0] if len(words) == 1 else f"{'; '.join(words[:-1])} and {words[-1]}"
 
 
 _DIGIT_WORD = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|oh)"

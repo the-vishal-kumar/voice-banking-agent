@@ -236,6 +236,10 @@ class Driver:
             committed = agent_main.DOB_PLACEHOLDER  # history never keeps a date of birth
         if line is None:
             line = call.screen(text)
+        if line is None:
+            line = await call.route(text)
+            if line is not None and call.aside:
+                line, call.aside = f"{call.aside} {line}", None
         if line is not None:  # StopResponse: the caller turn is not committed, the line is
             self.say(call.finish(line))
             return

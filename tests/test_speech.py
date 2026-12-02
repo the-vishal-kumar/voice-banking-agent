@@ -83,7 +83,8 @@ def test_merchant_name(raw, name):
 def test_refs_words():
     assert refs_words(["GBT-20260101-0042"]) == "zero zero four two"
     assert refs_words(["GBT-1-0042", "GBT-1-1234"]) == "zero zero four two and one two three four"
-    assert refs_words(["9", "1111", "2222"]) == "nine, one one one one and two two two two"
+    assert refs_words(["9", "1111", "2222"]) == "nine; one one one one and two two two two"
+    assert not has_full_number(refs_words(["GBT-2612-001001", "GBT-2612-001002", "GBT-2612-001003"]))
 
 
 @pytest.mark.parametrize(

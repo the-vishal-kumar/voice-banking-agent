@@ -14,7 +14,7 @@ Some demo callers speak Hindi or a Hindi-English mix. We checked what the speech
 - **Hinglish is understood, only after VERIFIED.** When a caller whose language is `hi` or `hinglish` becomes VERIFIED, speech to text switches to `language="multi"` and logs `stt language`. The model id is the same, so only the rate changes. The higher rate goes in `docs/COST.md`.
 - **Dates stay on `en-IN`.** Until the caller is VERIFIED, speech to text stays on `en-IN`, so dates of birth keep going through the English parser and the guarantee in [0008](0008-guardrails-what-the-llm-never-sees.md) holds.
 - **Hindi date parsing: no.** We won't build it.
-- **Gate V14 still has to run.** Rohan verifies with an English date, then says "Swiggy ne do baar paise kaat liye". That must lead to `raise_dispute` in 3 of 3 voice tries. If it fails, we cut the switch and record it in `docs/JOURNEY.md`.
+- **Gate V14 needs a human caller (2 Dec).** Rohan verifies with an English date, then says "Swiggy ne do baar paise kaat liye"; that must lead to the dispute in 3 of 3 voice tries. The automated voice test can't run it: its English test voice reads the sentence so that Vaani heard "Swiggy and Dew Bar pays cut lie". The switch itself works by voice: Meera (profile `hi`) verifies, speech to text moves to `multi`, and her English EMI question is answered (8 of 9 runs, ours and QA's; the miss was the LLM fallback picking the wrong tool). Code routes the Hinglish phrasing ("do baar ... kaat") to the dispute without the LLM. If a human Hinglish caller fails V14, we cut the switch and record it in `docs/JOURNEY.md`.
 
 ## Consequences
 - A Hindi caller hears English. For the demo that is clear and honest, and it avoids a voice we can't test.

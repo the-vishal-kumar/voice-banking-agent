@@ -6,7 +6,7 @@ Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's ca
 
 **Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
 
-**Status (2 Dec 2026):** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 9 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. The banking use cases are built and in QA, not yet deployed: recent transactions, card block, disputes, due dates, policy questions and handoff, with guardrails, public-demo protection and a rebuilt call page. EVAL_STATUS Progress is in [the build log](#build-log).
+**Status (2 Dec 2026):** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 9 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. The banking use cases are built and in QA, not yet deployed: recent transactions, card block, disputes, due dates, policy questions and handoff, with guardrails, public-demo protection and a rebuilt call page. The text-mode eval passes 15 of 15 scenarios in each of two runs with no guardrail breach ([results](evals/results.md)), and the voice test passes for Aarav's balance, Meera's EMI due date (Hindi profile) and Rohan's dispute. Progress is in [the build log](#build-log).
 
 ## What's here
 
@@ -111,14 +111,14 @@ Log in as any of these with their phone number and date of birth. Each one has a
 | Caller | Phone | Date of birth | Language | Scenario | Try saying |
 |---|---|---|---|---|---|
 | Aarav Sharma | +91 50000 00001 | 12 Apr 1990 | English | Everyday: balance, recent spends | "What were my last few spends?" |
-| Priya Nair | +91 50000 00002 | 3 Sep 1994 | English | Lost her debit card: block it | "I lost my debit card" |
-| Rohan Gupta | +91 50000 00003 | 27 Jan 1988 | Hinglish | Charged twice by Swiggy: dispute | "Swiggy charged me twice" |
+| Priya Nair | +91 50000 00002 | 3 Sep 1994 | English | Lost debit card | "I lost my debit card" |
+| Rohan Gupta | +91 50000 00003 | 27 Jan 1988 | Hinglish | Swiggy charged twice | "Swiggy charged me twice" |
 | Meera Iyer | +91 50000 00004 | 15 Nov 1979 | Hindi | Home loan EMI due in 3 days | "When is my home loan EMI due?" |
 | Kabir Singh | +91 50000 00005 | 30 Jun 1992 | English | Credit card bill due in 2 days | "When is my credit card bill due?" |
 | Ananya Reddy | +91 50000 00006 | 8 Feb 1996 | English | Locked after 3 failed checks: needs a human | "Yes" (to the offer of a colleague) |
 | Vikram Joshi | +91 50000 00007 | 19 Dec 1985 | Hinglish | KYC expired | "My KYC expired, what do I do?" |
 | Fatima Khan | +91 50000 00008 | 22 Jul 1991 | Hindi | Joint account with her husband | "What's my balance?" (joint account) |
-| Arjun Mehta | +91 50000 00009 | 5 Mar 1983 | English | Foreign card spends at 3 am he doesn't recognise | "Please raise a dispute on the card spends I don't recognise" |
+| Arjun Mehta | +91 50000 00009 | 5 Mar 1983 | English | Foreign card spends at 3 am he doesn't recognise | "There are card spends at 3 am I don't recognise" |
 | Sneha Das | +91 50000 00010 | 11 Oct 1998 | English | Card already blocked last week | "Please block my debit card" |
 
 +91 5… isn't a mobile range in India, so none of these can belong to a real person.

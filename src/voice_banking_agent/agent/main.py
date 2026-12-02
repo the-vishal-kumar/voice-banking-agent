@@ -45,7 +45,7 @@ from pydantic import Field
 
 from voice_banking_agent import telemetry
 from voice_banking_agent.agent import dates, metrics, pricing
-from voice_banking_agent.agent.auth import Call, State
+from voice_banking_agent.agent.auth import Call, State, guard
 from voice_banking_agent.agent.bank import Bank
 from voice_banking_agent.agent.speech import LINES
 from voice_banking_agent.config import refuse_example_secrets
@@ -155,7 +155,9 @@ async def block_card(
 )
 async def raise_dispute(
     ctx: RunContext[Call],
-    merchant: Annotated[str, Field(description="the merchant's name, if the caller said it", max_length=40)] = "",
+    merchant: Annotated[
+        str | None, Field(description="the merchant's name, if the caller said it", max_length=40)
+    ] = None,
     reason: Annotated[
         Literal["duplicate", "unrecognised", "not_received", "other"], Field(description="what went wrong")
     ] = "other",
@@ -237,6 +239,7 @@ TOOLS = [
 ASK_REST = {LINES["dob_year"], LINES["dob_partial"]}  # lines asking for the rest of a date
 DOB_PLACEHOLDER = "[date of birth given; handled by code]"
 READBACK_PLACEHOLDER = "[date of birth read back; handled by code]"
+DOB_ARGUMENTS = '{"date_of_birth": "[given; handled by code]"}'
 _FOUR_DIGITS = re.compile(r"\d{4}")
 
 
@@ -273,6 +276,8 @@ def scrub(chat_ctx, call: Call):
                 item = item.model_copy(update={"content": [DOB_PLACEHOLDER]})
             elif item.role == "assistant" and is_readback(text, call.redact_lines):
                 item = item.model_copy(update={"content": [READBACK_PLACEHOLDER]})
+        elif getattr(item, "type", None) == "function_call" and item.name == "verify_date_of_birth":
+            item = item.model_copy(update={"arguments": DOB_ARGUMENTS})  # the date the model passed, if it ever did
         items.append(item)
     return lk_llm.ChatContext(items)
 
@@ -293,6 +298,10 @@ class Vaani(Agent):
             new_message.content = [DOB_PLACEHOLDER]  # history never keeps a date of birth
         if line is None:
             line = call.screen(text)
+        if line is None:
+            line = await call.route(text)  # a plain dispute request: found and confirmed in code
+            if line is not None and call.aside:  # a notice from this turn (a cancelled item) is said first
+                line, call.aside = f"{call.aside} {line}", None
         if line is None:
             if call.aside:  # a pending item cancelled on the second unclear answer: say so, then the LLM answers
                 self._say(call.finish(call.aside))
@@ -342,10 +351,12 @@ class Vaani(Agent):
         """The one gate every LLM request passes, the preemptive one included (M1): while the caller is not
         verified, a turn holding a date of birth makes no request at all; every request's history is scrubbed."""
         call: Call = self.session.userdata
-        if call.state is not State.VERIFIED:
-            last = next((i for i in reversed(chat_ctx.items) if getattr(i, "role", None) == "user"), None)
-            if last is not None and holds_dob(last.text_content or ""):
-                return _no_reply()
+        last = next((i for i in reversed(chat_ctx.items) if getattr(i, "role", None) == "user"), None)
+        text = (last.text_content or "") if last is not None else ""
+        if call.state is not State.VERIFIED and holds_dob(text):
+            return _no_reply()
+        if guard(text) is not None:  # injection or money movement: code declines it, the LLM never sees it (3.11)
+            return _no_reply()
         stream = Agent.default.llm_node(self, scrub(chat_ctx, call), tools, model_settings)
         return drop_text_on_tool_turns(stream, self.session.llm, call, faq=last_is_policy_search(chat_ctx))
 

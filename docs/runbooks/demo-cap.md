@@ -10,7 +10,7 @@ The web service refused at least one token request in the last 10 minutes becaus
 - Cap hits: `sum(increase(web_token_rejected_total{reason="daily_cap"}[10m]))`
 - Issued today: `sum(increase(web_token_issued_total[1d]))`. Compare with `DEMO_CALLS_PER_DAY` in `.env`.
 - Is it one source: the Calls dashboard, Banking row, Demo tokens panel shows issued and rejected by reason. A matching jump in `rate_limit` rejections means a single visitor or script.
-- Logs: `{service="web"} |= "token rejected"`. Lines carry the reason only, no name and no phone number.
+- The web logs no line per rejection; the counter is the record: `sum by (reason) (increase(web_token_rejected_total[1d]))`. Issued tokens are logged as `token issued` with `customer_id` and `room` only: `{service="web"} | json | msg="token issued"`.
 - Real calls started: `sum(increase(voice_calls_total[1d]))` should be close to the tokens issued. Far fewer calls than tokens means tokens are being requested and not used.
 
 ## Likely causes

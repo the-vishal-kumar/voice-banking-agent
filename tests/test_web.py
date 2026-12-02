@@ -45,7 +45,7 @@ def test_callers_shape(client):
     assert callers[0] == {
         "name": "Aarav Sharma",
         "phone": AARAV,
-        "scenario": "Everyday customer: balance, recent spends",
+        "scenario": "Balance and spends",
         "language": "en",
     }
 

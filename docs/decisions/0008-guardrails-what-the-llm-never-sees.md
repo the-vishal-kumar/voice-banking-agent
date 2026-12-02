@@ -36,3 +36,11 @@ We don't mask the transcript on the call page. The page shows the caller their o
 - The placeholders cost nothing at run time, and the LLM can still tell that a date was given.
 - Regexes miss paraphrased injections. The LLM's own `decline_request` and the lack of a money-moving tool are what limit the harm.
 - The number filter can drop a good reply, and then the caller hears `number_redacted`. We accept that for a bank.
+
+## Revised 2 Dec 2026 (QA round 1)
+- **Interrupted read-backs.** A barge-in commits only the part of a line that was spoken, so read-back lines are matched by prefix when the history is scrubbed.
+- **Tool arguments.** A `verify_date_of_birth` call's arguments are replaced too, in case the model ever passes a date the parser missed.
+- **Guardrail turns and the preemptive request.** The injection and money-movement check ran only after the turn ended, so the framework's preemptive request had already carried the text to the LLM. `llm_node` now drops such a turn too, so no request is made.
+- **FAQ grounding** runs only on the reply to the search's own output, never on a later reply.
+- **Known limit.** A preemptive reply that completes and is then discarded still passes the reply checks, so it can count an event for a reply nobody heard.
+- **Disputes in code.** A plain dispute request is found and confirmed in code, and a bank write needs a word that only means yes; a bare "ok" or "ji" is asked again.
