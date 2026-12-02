@@ -103,6 +103,8 @@ def _words(*phrases: str) -> re.Pattern:
 _ASSENT_PHRASES = (
     "go ahead", "please do", "do it", "thats right", "that is right", "yes please",
     "of course", "kar do", "kar dijiye", "ji haan", "haan ji", "i am", "i am sure",
+    # plain yeses with an auxiliary (polish, 3 Dec): "yes I do", "yes it is correct", "uh huh"
+    "i do", "it is", "yes it is", "that is correct", "uh huh", "mm hmm",
 )  # fmt: skip
 # an action's own echo confirms only that action: "yes, block my card" never confirms a pending dispute
 _ECHO = {
@@ -145,6 +147,9 @@ _AUXILIARY = {
     "were",
     "am",  # QA round 4, N1c: "am I right" and "yes, am I sure" are questions even when the "?" is dropped
 }
+# an auxiliary followed by its subject is a question wherever it sits, listed phrases around it or not ("yes do I
+# do it", "yes it is it"); "do it", "do this" and "do that" are requests, not questions
+_SUBJECT = {"i", "you", "we", "they", "he", "she", "it", "that", "this", "there"}
 _QUESTION_START = {
     "what", "should", "do", "does", "did", "will", "would", "how", "why", "can", "could", "is", "are", "when",
     "where", "who", "which", "may", "shall", "am",
@@ -218,6 +223,11 @@ def _assent(text: str, weak_is_yes: bool, action: str | None = None) -> str | No
     if any(w in _REFUSAL for w in words):
         return "no"
     if "?" in text or (words and words[0] in _QUESTION_START and " ".join(words[:2]) not in _ASSENT_PHRASES):
+        return None
+    if any(
+        a in _AUXILIARY and b in _SUBJECT and not (a == "do" and b in {"it", "this", "that"})
+        for a, b in zip(words, words[1:], strict=False)
+    ):
         return None
     joined = " " + " ".join(words) + " "
     echoed = False

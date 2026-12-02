@@ -1843,3 +1843,35 @@ def test_n1c_an_echo_confirms_only_its_own_action():
 @pytest.mark.parametrize("said", ["mat karo na", "nahi na"])
 def test_n1c_a_softening_na_never_turns_a_no_into_yes(said):
     assert write_answer(said, "block") == "no"
+
+
+# Polish (3 Dec): plain yeses that carry an auxiliary, as listed phrases only
+@pytest.mark.parametrize(
+    "said",
+    [
+        "yes I do", "yes it is", "yes I am", "uh huh", "Uh-huh.", "mm hmm", "yes it is correct", "that is correct",
+        "I do",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("action", ["block", "dispute"])
+def test_polish_plain_yeses_with_an_auxiliary_write(said, action):
+    assert write_answer(said, action) == "yes"
+    assert answer(said) == "yes"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "yes, is that the card", "yes do I", "yes am I right", "is it done", "it is?", "yes do I do it",
+        "yes it is it", "yes is that right", "is it", "do I", "uh huh?", "yes, does it", "I do?",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("action", ["block", "dispute"])
+def test_polish_an_auxiliary_first_or_before_its_subject_stays_unclear(said, action):
+    assert write_answer(said, action) is None
+    assert answer(said) is None
+
+
+@pytest.mark.parametrize("said", ["I do not", "it is not", "uh huh, no", "that is incorrect"])
+def test_polish_a_negated_auxiliary_yes_is_a_no(said):
+    assert write_answer(said, "dispute") == "no"
