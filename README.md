@@ -6,7 +6,7 @@ Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's ca
 
 **Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
 
-**Status (1 Dec 2026):** the seeded bank, the core-banking API, the observability stack and the first voice use case are in: call from a browser, verify by date of birth, hear the balance. Card block, disputes, Hindi and the rest come next. Progress is in [the build log](#build-log).
+**Status (2 Dec 2026):** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 9 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. Card block, disputes, Hindi and the rest come next. Progress is in [the build log](#build-log).
 
 ## What's here
 
