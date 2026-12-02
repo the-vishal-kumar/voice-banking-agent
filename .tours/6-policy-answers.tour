@@ -1,0 +1,80 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "6 - Policy answers",
+  "description": "Policy questions answered from the bank's own documents: BM25 over 42 chunks, a hit threshold, and a number check before anything is spoken.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 71,
+      "title": "_load: 42 chunks from five documents",
+      "description": "Each list item (or plain paragraph) under its heading is one chunk, with an id like `fees-and-charges#atm-use-2` and heading tokens counted twice. Built once at import, in memory. Embeddings and pgvector were dropped for memory, not quality: up to about 700 MiB across agent processes for five short documents (decision 0007)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 53,
+      "title": "_stem_only: a light suffix strip",
+      "description": "Strips `ing`, `ed`, `es`, `e`, `s` while keeping three letters. The first version dropped only a trailing s, and a real query, 'KYC expired update', missed 'KYC has to be updated' (decision 0007)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 45,
+      "title": "_SAME: the caller's word for the policy's word",
+      "description": "A tiny synonym map added from real eval misses: 'renewal' meets 'updated', 'expired' meets 'overdue'. Each entry is there because a real query missed without it, so the map stays small."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 98,
+      "title": "_bm25: the score",
+      "description": "Plain BM25 with k1 1.2 and b 0.75, under 1 ms over 42 chunks. Standard library only: no model, no vector store, no new container."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 13,
+      "title": "FAQ_MIN_SCORE: the floor for a hit",
+      "description": "1.564 is the midpoint between the lowest positive top score (3.128) and the highest negative one (0.0) on the labelled set. It is only a floor; the two-term and half-coverage rules in `search` do most of the rejecting."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 107,
+      "title": "search: hit or miss",
+      "description": "A hit needs the score floor, at least two matched terms (one for a short query) and half the query terms covered. The top chunk goes to the model, plus the second if it scores at least 0.6 times the top, with an instruction to answer only from them and quote amounts exactly."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 184,
+      "title": "search_policy: the one tool that returns text",
+      "description": "Every other tool speaks a template and returns nothing. This one returns the sources, so the model writes a second-pass answer from them. It records a `faq.search` span with the hit, chunk ids and score, and allows 120 characters of English keywords."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 1084,
+      "title": "Call.search_policy: a miss costs nothing",
+      "description": "A miss speaks the fixed 'no information' line and returns no text, so there is no second LLM pass. A hit keeps the sources on the `Call` for the check that follows and sends a `source` card to the page. Policies are public, so this works before verification too."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 316,
+      "title": "last_is_policy_search: which reply gets checked",
+      "description": "Only a request whose last item is the search's own output is the second pass. A search cut off by a barge-in therefore can't leave its sources behind to judge a later, unrelated reply."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 533,
+      "title": "Call.llm_reply: the check before speaking",
+      "description": "On the second pass, the answer is checked against the sources and the sources are cleared. A failure speaks `faq_unsure` and counts `faq_ungrounded`. Every text reply then passes the full-number filter, and an empty reply counts as a failed turn toward the offer of a colleague."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/faq.py",
+      "line": 131,
+      "title": "grounded_answer: every number must be in the sources",
+      "description": "Every number in the answer must appear in the source text, commas ignored; an empty or bare 'not sure' answer fails. Rupee amounts are then rewritten into words for speech. Numbers written as words ('five') aren't checked, the known gap of a number-only check (decision 0007)."
+    },
+    {
+      "file": "tests/test_faq.py",
+      "line": 83,
+      "title": "test_min_score_sits_between_positives_and_negatives: the threshold, pinned",
+      "description": "Above it, the labelled set: 12 of 12 keyword queries and 12 of 12 natural questions at top-1, and 4 of 4 off-topic queries with no match. Changing the tokens or the threshold shows up here first."
+    }
+  ],
+  "nextTour": "7 - Guardrails and the LLM"
+}

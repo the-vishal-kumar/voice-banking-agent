@@ -1,0 +1,92 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "5 - Disputes and due dates routed in code",
+  "description": "Plain dispute requests and due-date questions are recognised in code, so the right tool runs even when the LLM would pick the wrong one.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 363,
+      "title": "call.route: after hear and screen",
+      "description": "Routing runs only after the date path, a pending answer and the injection checks have passed. If a pending item was cancelled in this same turn, that notice is said before the routed line. Anything routing does not recognise goes on to the LLM."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 945,
+      "title": "Call.route: due dates, positions, disputes",
+      "description": "Only for a verified caller with nothing pending. In order: a plain due-date question, a positional follow-up ('dispute the second one'), then a dispute cue. Both LLMs often answered 'Swiggy charged me twice' by reading the transactions, so the caller's yes only reached a question and no ticket was raised (JOURNEY, QA round 1, 2 Dec). With nothing found, the LLM answers."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 305,
+      "title": "due_question: a plain 'when is it due'",
+      "description": "Needs 'when ... EMI/bill ... due' or 'due date', about an EMI, loan, bill or card, and returns `credit_card`, `loan` or `all`. With Groq's daily tokens spent, the fallback model refused or searched the policies for 'When is my home loan EMI due?' in 2 of 5 voice calls, and prompt and tool wording alone didn't fix it (JOURNEY, 'Paths that didn't work', 3 Dec)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 302,
+      "title": "_DUE_NOT: fees and 'what if' go elsewhere",
+      "description": "Any mention of fees, penalties, interest, late or missed payments, or 'if' sends the turn on to the LLM, which can search the policies. Routing too eagerly would read a due date to someone asking about a late fee."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 314,
+      "title": "dispute_cue: is this a plain dispute request",
+      "description": "Never on a read request ('show', 'tell me', 'status'), a question, or a topic (fees, EMI, fraud, safety), and only with a money word present. Then: 'don't recognise' means unrecognised, a duplicate cue means duplicate, and the word dispute means other (routed only with a named merchant)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 175,
+      "title": "DUPLICATE: charged twice, in English and Hinglish",
+      "description": "A money-taken word near 'twice', 'double' or 'again', or 'double charged', or 'do baar ... kaat'. The money word is required, so 'I called twice' is not a dispute."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 193,
+      "title": "QUESTION: questions are never routed",
+      "description": "'Is my money safe from fraud', 'will I be charged again next month' and 'why was I charged again for my EMI' all go to the LLM and the policies, not to a dispute (QA round 2). A question word at the start or a '?' anywhere is enough."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 326,
+      "title": "merchant_in: the merchant from the caller's own words",
+      "description": "Finds the caller's merchant whose first word (3+ letters) the caller said, newest first. The LLM never sees merchant names, so code reads the merchant from the transcript itself."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 1159,
+      "title": "candidates: which spend the dispute is about",
+      "description": "Duplicate: the later of two spends at the same merchant, same amount, within 24 hours. Unrecognised: the bank's flagged spends, at most three, newest first (among the named merchant's, if one was said). Otherwise the named merchant's newest spend, or nothing, so `dispute_none` asks for the merchant."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 981,
+      "title": "Call._picked: 'dispute the second one'",
+      "description": "Picks that row from `listed`, the transactions Vaani last read out, so the LLM never needs a merchant name. It needs a dispute phrase and clears the same bar as `dispute_cue`; only a debit can be disputed. This replaced letting spoken transaction lines into the LLM's history (JOURNEY, 2 Dec)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 996,
+      "title": "Call._ask_dispute: name the spends, ask for a yes",
+      "description": "One spend is named with merchant, amount and day; several are listed. The line is registered as a note, so the LLM sees '[asked the caller to confirm a dispute on one spend]' rather than the bank's text, and the pending dispute waits for the yes gate (tour 4)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 974,
+      "title": "Call._note: where the bank text starts",
+      "description": "Stores the note and the offset of the first merchant in the line. A reply cut short by a barge-in before that offset carried no bank text; one cut after it is replaced. Offset 0 when a merchant can't be found, so the whole line fails closed."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 271,
+      "title": "bank_note: swapping bank text for notes",
+      "description": "Every noted line is replaced wherever it sits in a reply, longest first, so an aside before it or an offer after it stays visible to the model. A reply that ends in a fragment of a noted line is replaced once the fragment reaches bank text, and a fragment that could belong to two lines is replaced too."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 1014,
+      "title": "Call._dispute: tickets, after the yes",
+      "description": "One ticket per spend. The bank returns an open dispute on the same transaction as a duplicate with its original due date, and Vaani says it already exists. References are read digit by digit, last four only, and an unrecognised spend adds the offer to block the card."
+    }
+  ],
+  "nextTour": "6 - Policy answers"
+}

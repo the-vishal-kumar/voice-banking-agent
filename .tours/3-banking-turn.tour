@@ -1,0 +1,92 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "3 - A banking turn",
+  "description": "A balance or transactions turn: the tool wrapper, the Call method, the bank client, the spoken templates, and what the LLM sees.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 55,
+      "title": "SYSTEM_PROMPT: the LLM only picks a tool",
+      "description": "The prompt tells the model that tools speak every fact and that it must never state an amount, number or date itself. The model chooses a tool; code says the words (decision 0006, Facts from templates, confirmations in code). `PROMPT_VERSION`, a hash of this text, goes on every `llm.request` span so a behaviour change can be tied to a prompt change."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 111,
+      "title": "get_balance: a tool with no identity arguments",
+      "description": "The tool takes nothing: the customer id and the bank session live on the `Call` in `ctx.userdata`. No tool signature has a customer, phone, account, card or transaction id, so the model cannot ask about anyone else or invent an id."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 71,
+      "title": "_speak: run the step, say its line",
+      "description": "Every tool that speaks goes through here (`search_policy` only on a miss): the `Call` step runs inside a `voice.tool` span, and its line is spoken verbatim with `session.say`. The say is not awaited, because awaiting playout inside a tool could deadlock the turn. Returning `None` means no LLM reply follows the tool, so the template is the whole answer."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 233,
+      "title": "TOOLS: nine tools, every state",
+      "description": "All nine tools are declared in every state; the `Call` refuses an out-of-state call with a fixed line. When a tool was missing from the request, Groq refused the whole reply if the model called it anyway, which looked like an outage. A test (A1) pins the list and that none of them moves money."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 568,
+      "title": "Call._gate: the state check every read shares",
+      "description": "LOCKED gets the still-locked line (and an offer of a colleague), HANDED_OFF repeats the handoff reference, and anything short of VERIFIED with a session gets 'need to verify'. None of these reaches the bank."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 805,
+      "title": "Call.balance: gate, read, template",
+      "description": "Gate, then the accounts read with the session, then `balance_line` builds the sentence. The intent is counted (`voice_intents_total{intent=balance}`) and the line counts as an LLM call avoided."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 579,
+      "title": "Call._bank: one error path for session reads",
+      "description": "A 401 means the session expired, belongs to another call, or the core bank restarted: the session is dropped, the state goes back to UNVERIFIED and the caller hears the reverify line. Any other error speaks the bank-down line and keeps the state. `ok_status` lets the block write treat a 409 (expired card) as an answer rather than an outage."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/bank.py",
+      "line": 41,
+      "title": "Bank._request: every core-bank call",
+      "description": "One `corebank.<op>` client span under the call root, with `traceparent` injected so the bank's server and database spans join the same trace. One `voice_tool_seconds` sample with a capped label (reads and writes grouped) and one log line with op, status and duration; request bodies are never logged. Any timeout, non-2xx or non-JSON body becomes `BankError`; the client's timeout is 3 s."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 819,
+      "title": "Call.transactions: code picks the account",
+      "description": "Code chooses the account or credit card; the model only says which kind. Five rows are read with day, merchant, amount and direction. The rows are kept in `listed` for 'dispute the second one', and the spoken line is registered with `_note`, so the LLM's copy of the history says '[read out the caller's last five transactions]' instead of merchant names, which are bank text (decision 0008)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/speech.py",
+      "line": 196,
+      "title": "rupees_in_words: lakh and crore",
+      "description": "Amounts are read the Indian way: crore, lakh, thousand, hundred, then paise, so 125150.46 becomes 'one lakh, twenty-five thousand, one hundred and fifty rupees and forty-six paise'. Writing the words in code means the speech engine never chooses a digit grouping, and no long digit run is ever spoken."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/speech.py",
+      "line": 258,
+      "title": "date_words: dates said, not printed",
+      "description": "'the twelfth of April', with the year only when it isn't this year. `relative_day` and `tx_day` next to it add 'that's in three days' and 'yesterday'. Bank timestamps are turned into India dates with a fixed +05:30 offset (`auth._ist_date`), because the slim image may have no tzdata."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/speech.py",
+      "line": 9,
+      "title": "LINES: every sentence code speaks",
+      "description": "Every line with a fact is a format string here; the model never writes one. `FIXED`, further down, lists each line's fixed sentences (no name, number, date or merchant), so their audio can be cached later (decision 0006)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 322,
+      "title": "scrub: what the LLM sees of the history",
+      "description": "Every request gets a scrubbed copy: date-of-birth turns become a placeholder, read-back lines another, lines with merchant names become their note (`bank_note`), and any `verify_date_of_birth` arguments are replaced. So after a transactions turn the model knows a list was read but not what was on it. Test `test_n3_no_merchant_or_description_reaches_the_llm` pins it."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 502,
+      "title": "drop_text_on_tool_turns: the model never talks over a tool",
+      "description": "Text the model writes next to a tool call is dropped, so only the tool's line is heard; trusting the prompt for this failed on an early test call (JOURNEY, 'Paths that didn't work', 1 Dec). A plain text reply is held to the end of the stream and checked by `Call.llm_reply` before it is spoken. Each request gets one `llm.request` span with counts and names, never content."
+    }
+  ],
+  "nextTour": "4 - The yes/no gate"
+}

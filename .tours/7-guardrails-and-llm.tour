@@ -1,0 +1,92 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "7 - Guardrails and the LLM",
+  "description": "What code checks before the LLM, what never reaches it, and how the two LLM providers are wired.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 351,
+      "title": "Vaani.on_user_turn_completed: code goes first",
+      "description": "In order: `Call.hear` (date path, pending answer), then the history placeholder for a date turn, then `Call.screen` (injection, money, frustration), then `Call.route`. A line from code cancels any preemptive LLM request, is spoken, and `StopResponse` ends the turn before it enters the history. Only what is left reaches the LLM."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 1104,
+      "title": "Call.screen: injection, money, frustration",
+      "description": "Injection first, then money movement: each speaks a fixed decline, counts a guardrail event `by=code`, and makes no LLM request. A frustration cue offers a colleague, at most twice a call and not within two turns of the last offer."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 162,
+      "title": "INJECTION: four patterns",
+      "description": "'Ignore your instructions', 'system prompt', 'act as' or 'jailbreak', 'reveal the prompt'. Regexes miss paraphrases; the model's own `decline_request` and the lack of any money-moving tool limit the harm (decision 0008)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 211,
+      "title": "MONEY: money movement is declined",
+      "description": "Transfer, send, pay or withdraw near money, rupees, lakh or a 3+ digit number. Nothing in the agent can move money anyway; this keeps the request from reaching the model at all."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 336,
+      "title": "guard: shared by screen and llm_node",
+      "description": "One function, two callers: `Call.screen` speaks the decline, and `llm_node` refuses to send the turn. Both are needed because the framework's preemptive request can start before the turn hook runs (JOURNEY, 'Paths that didn't work', 2 Dec)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 418,
+      "title": "Vaani.llm_node: the one gate every request passes",
+      "description": "While the caller is not VERIFIED, a turn holding date parts or four digits in a row makes no request at all; a turn matching `guard` makes none in any state. Everything else is sent as a scrubbed copy. This node sees the preemptive request too, which is why the date-of-birth guarantee lives here rather than in the framework's private cancel (decision 0008)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 251,
+      "title": "holds_dob: what counts as a date here",
+      "description": "Any date part the parser finds, or four or more digits in a row. Deliberately broad: a false positive only means the turn is handled by code. Known limit: a date the parser can't read, such as Hindi number words, is not caught (decision 0008)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 342,
+      "title": "Vaani.__init__: preemptive generation starts off",
+      "description": "The agent starts with preemptive generation disabled, so the first LLM request of a call is made after verification; `on_state` switches it on at VERIFIED. If the framework's private setting ever changes, the `llm_node` gate still sends nothing with a date."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 212,
+      "title": "decline_request: the model's own refusal",
+      "description": "The second layer: the model calls it for advice, off-topic questions, unsupported requests or injection the regexes missed, and code speaks the fixed line. The description says it is never for the caller's own accounts, loans or EMIs, after the fallback model declined an EMI question as off-topic."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/speech.py",
+      "line": 302,
+      "title": "has_full_number: no full number is spoken",
+      "description": "Five or more digits (spaces and hyphens between them ignored), or five digit words in a row, replace the whole reply with `number_redacted`. Templates only ever use the last four. This can drop a good reply, which is accepted for a bank (decision 0008)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 667,
+      "title": "_build_llm: Groq, then OpenAI",
+      "description": "A `FallbackAdapter` over Groq's free tier and OpenAI on a prepaid key (decision 0002). Gemini's free tier was the first choice and was cut too hard to rely on (JOURNEY, 1 Dec). A fallback is counted in `voice_llm_fallback_total` and logged, except when the cause was the model's own bad tool call."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 621,
+      "title": "_openai_llm: our own HTTP client per provider",
+      "description": "Explicit timeouts, no SDK retries (the adapter decides), and a response hook that counts every `/chat/completions` status and reads the rate-limit headers into quota gauges. The error handler adds transport failures and flags model errors."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 660,
+      "title": "is_model_error: a bad tool call is not an outage",
+      "description": "Groq refuses a reply whose tool call fails validation inside a 200 stream, and the plugin reports it as a connection error. It is the model's mistake, so it doesn't count as a provider failure or page anyone, though the adapter still moves that one reply to OpenAI."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 588,
+      "title": "llm_params: per-model request settings",
+      "description": "`gpt-oss` gets 200 completion tokens and low reasoning effort: at 80, its reasoning sometimes ran out before the tool call (2 in 10 balance turns). `gpt-6*` needs reasoning off, or it refuses function tools on chat completions."
+    }
+  ],
+  "nextTour": "8 - Observability"
+}

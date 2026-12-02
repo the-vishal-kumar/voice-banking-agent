@@ -1,0 +1,92 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "4 - The yes/no gate",
+  "description": "Card blocks and disputes wait for a spoken yes in a later turn, judged in code, with Vaani's own echo taken off first.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 867,
+      "title": "Call.block_card: ask, never act",
+      "description": "The card is resolved in code from the hints (debit or credit, last four). An already-blocked card is said so; several matches ask which one. One match only sets the pending block and speaks the confirm line: this method never calls the bank's block route. The write waits for a yes in a later turn (decision 0006)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 618,
+      "title": "Call._ask: one open question",
+      "description": "`pending` holds the one open confirmation: a date read-back, a card to block or the spends to dispute. `ask_line` keeps the exact question, because later checks compare the caller's turn against Vaani's own words."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 301,
+      "title": "track_ask: keep the question's speech handle",
+      "description": "Whenever a spoken line contains the pending question (also when it is asked again), its speech handle is kept on the `Call`. The next turn can then ask how much of it the caller actually heard. The speech is not awaited here (see `_speak`), so the handle is the only way back to it."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 307,
+      "title": "heard_ask: how much of the question was played",
+      "description": "The text the framework committed for that speech, cut at a barge-in; `\"\"` means none of it was played, `None` means still playing or unknown. The cut is an estimate from a speaking rate, so it is only used to tell 'none of it' from the rest, never to decide which words were hers."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 639,
+      "title": "early: a yes before the question was played",
+      "description": "If the caller answered before any of the question reached them, the question is simply asked again. Nothing is spent and nothing is written, however often it happens. For a read-back, a different date still replaces the pending one."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 738,
+      "title": "Call._hear_answer: judging the answer",
+      "description": "The whole turn is judged first, so a refusal or a '?' anywhere wins. Then Vaani's echo is taken off and the same gate judges the rest; a turn made only of her words is asked again once. An unclear turn gets 'please say yes or no' once, and a second unclear turn cancels the item and lets the LLM answer (with the cancel notice said first). A yes runs the write now, in this later turn."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 273,
+      "title": "unecho: her own words are never the yes",
+      "description": "Without headphones the question comes back through the caller's microphone, and speech to text puts it before the answer ('Swiggy. Yes, please.'). The longest leading run of her line's words is taken off, never a question or auxiliary word, and a single yes word is left as the caller's. It is matched against her whole line because the played-text estimate trailed the audio and let 'To confirm' block a card (JOURNEY, 'Paths that didn't work', 3 Dec)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 216,
+      "title": "_assent: the whole turn must assent",
+      "description": "A yes only if every word is a yes word, filler, polite word or the action's own echo, at least one is a yes word, and it is not a question. Any refusal word makes it a no. This replaced 'a yes word anywhere minus a list of negations', which leaked three rounds running until 'I cannot confirm that' blocked a card by voice (JOURNEY, 2 Dec). An auxiliary before its subject ('yes, is that the card') is a question even when speech to text drops the '?'."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 256,
+      "title": "write_answer: a write needs a word that only means yes",
+      "description": "For a block or a dispute, 'ok', 'ji', 'right' or 'sure' alone are asked again; the read-back (`answer`) accepts them. Writes to the bank cost more to get wrong than one extra question."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 111,
+      "title": "_ECHO: an echo confirms only its own action",
+      "description": "'block' and 'card' confirm a block; 'dispute' and 'raise' confirm a dispute. So 'yes, block my card' can never confirm a pending dispute."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 780,
+      "title": "Call._cancel: a no costs nothing",
+      "description": "A no to a read-back speaks `dob_retry` and counts `readback_no` without spending an attempt. A no to a block or dispute speaks the 'kept' line and records the intent as cancelled, which the handoff summary reports."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 900,
+      "title": "Call._block: the write, after the yes",
+      "description": "Only now does the block reach the bank. A 409 means the card has expired; an already-blocked card comes back idempotently and is said so. The page gets a `card_blocked` card, and the line adds the replacement fee for a lost or stolen card."
+    },
+    {
+      "file": "tests/test_banking.py",
+      "line": 351,
+      "title": "test_a3_block_needs_a_yes_in_a_later_turn: the rule, pinned",
+      "description": "The block reaches the bank only after a yes in a later turn; the dispute test and the two-unclear-turns cancel test sit next to it. Further down, the `test_n1b_*`, `test_review4_*`, `test_n1c_*` and `test_polish_*` groups pin each phrasing that once got through: negations, questions without '?', Devanagari yes and no, and echoes."
+    },
+    {
+      "file": "tests/test_banking.py",
+      "line": 1898,
+      "title": "test_polish_unecho_takes_off_only_a_leading_run_of_vaanis_played_words: echo cases",
+      "description": "The echo rules as examples. Nearby tests show that her own 'confirm' or 'yes' never blocks a card, that a yes before any of the question was played asks again, and that her read-back date coming back is not the caller repeating it."
+    }
+  ],
+  "nextTour": "5 - Disputes and due dates routed in code"
+}

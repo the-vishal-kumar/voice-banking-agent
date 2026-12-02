@@ -1,0 +1,91 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "8 - Observability",
+  "description": "Metrics, spans and logs that explain one call, what is deliberately never recorded, and the Grafana alerts and runbooks.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/agent/metrics.py",
+      "line": 30,
+      "title": "turn: per-stage latency",
+      "description": "One histogram per turn stage (speech-to-text final, end of turn, LLM first token, first audio byte, end to end), labelled only by `source`: template or llm. Buckets run 50 ms to 10 s, because the default buckets would put every voice latency in one bucket."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/metrics.py",
+      "line": 112,
+      "title": "_zero_init: every series starts at zero",
+      "description": "A counter series that first appears at 1 reads as `increase() = 0`, which would hide the first lock or fallback after a restart. Every valid label pair is created at import. No label names a call, user or process (decision 0003), so the series count is bounded by construction under the 450 cap; test A18 pins the series added and every label value."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 759,
+      "title": "record_turn: histogram, span and log line together",
+      "description": "The same numbers go to the histograms, a `voice.turn` span back-dated to its real width, and a `turn` log line. Span attributes are whole milliseconds, because a TraceQL query like `> 1800` won't match a float."
+    },
+    {
+      "file": "src/voice_banking_agent/telemetry.py",
+      "line": 35,
+      "title": "start_call: the call id everywhere",
+      "description": "Sets the call id in a context variable and process-wide (one call per job process), so log lines from threads that didn't inherit the context still carry it. The returned clear function only clears if it still names this call, so a late clear never wipes a newer one."
+    },
+    {
+      "file": "src/voice_banking_agent/telemetry.py",
+      "line": 54,
+      "title": "call_context: one trace per call",
+      "description": "Every agent span is parented to the call's root explicitly, never to the ambient span, because the framework's own (unexported) spans are current while tools run. That keeps turns, LLM requests and core-bank calls in one trace."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 891,
+      "title": "set_tracer_provider: the framework's spans never leave",
+      "description": "The framework's own spans carry transcripts and tool arguments, so it gets a tracer provider with no exporter. Only our spans, which hold counts, names and ids but no caller content, are exported."
+    },
+    {
+      "file": "src/voice_banking_agent/telemetry.py",
+      "line": 75,
+      "title": "mask: digits and dates out of every log line",
+      "description": "Runs of ten or more digits keep their last four, and ISO dates from 1900 to 2099 become `XXXX-XX-XX`. It is applied to the message, every string field and any traceback. On top of that, the code never logs transcripts, chat text, tool arguments or request bodies; date turns log only which parts were heard."
+    },
+    {
+      "file": "src/voice_banking_agent/telemetry.py",
+      "line": 81,
+      "title": "JsonFormatter: one JSON object per line",
+      "description": "Every line carries `ts`, `level`, `logger`, `msg`, `call_id`, `trace_id` and `span_id`. The trace id is the call root's, so any line of a call leads to its trace."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 800,
+      "title": "finish_call: the call's one shutdown step",
+      "description": "Runs once, in a fixed order: outcome, duration (to the caller leaving, not the job's end), usage and cost, the metrics, the root span's attributes, the `call ended` log line, a span flush, and the call id cleared last so the lines above still carry it. It is registered before the agent connects, so a call that fails early is still counted with an outcome."
+    },
+    {
+      "file": "ops/alloy/config.alloy",
+      "line": 27,
+      "title": "scrub: Alloy deletes content attributes",
+      "description": "Defence in depth. Our spans never carry prompts, replies, transcripts or tool arguments, but if a library ever adds them, these rules delete them before any span is stored. Spans with an `openinference.span.kind` then also go to Phoenix."
+    },
+    {
+      "file": "ops/alloy/config.alloy",
+      "line": 353,
+      "title": "loki.process: call_id as metadata, not a label",
+      "description": "`level` becomes a Loki label (few values); `call_id` and `trace_id` become structured metadata (many values). That keeps them searchable per call without blowing up Loki's index."
+    },
+    {
+      "file": "ops/grafana/provisioning/datasources/datasources.yaml",
+      "line": 19,
+      "title": "derivedFields: from a log line to its trace",
+      "description": "Loki turns the `trace_id` in a log line into a Tempo link, and Tempo links back to Loki by trace id. Together with the Recent calls table, this is the path from a number on a dashboard to one call."
+    },
+    {
+      "file": "ops/grafana/provisioning/alerting/rules.yaml",
+      "line": 9,
+      "title": "vba-turn-latency: an alert with a reason for its number",
+      "description": "Eleven Grafana-managed rules live in this file, each linked to a runbook. This one fires at a 4.5 s p95, not the 1.8 s target, because ordinary turns already sit above the target and the bank timeout is 3 s; it also needs 5 turns in 10 minutes so one slow call doesn't page. The runbook explains the choice."
+    },
+    {
+      "file": "docs/runbooks/README.md",
+      "line": 19,
+      "title": "Debugging path: alert to root cause",
+      "description": "Alert, then panel, then a `call_id` from Recent calls, then that call's logs, then its trace in Tempo down to the database spans, then Phoenix for an LLM cause. Each runbook ends with the `make` drill that fires its alert."
+    }
+  ]
+}

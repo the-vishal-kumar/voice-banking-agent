@@ -1,0 +1,92 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "2 - Call setup and verification",
+  "description": "From the browser's token request to a verified caller: caller ID, dispatch, greeting, date of birth, read-back and lockout.",
+  "steps": [
+    {
+      "file": "src/voice_banking_agent/web/app.py",
+      "line": 111,
+      "title": "token: mint a call token with the caller ID",
+      "description": "Checks run in order: JSON only (a cross-origin page can't send that type without a preflight, and none is answered), a valid body, the optional access code, a demo phone number, then the per-IP and daily caps (decision 0010). The room name `call-<12 hex>` becomes the `call_id` on every log line and span. The phone goes into the token as a participant attribute, set by the server, so the agent reads caller ID from a signed token rather than anything the page sends later."
+    },
+    {
+      "file": "src/voice_banking_agent/web/static/call.js",
+      "line": 285,
+      "title": "/token: the page joins the room",
+      "description": "The page asks for a token, then connects to LiveKit with it and listens on `lk.transcription` (captions) and `vba.result` (result cards). A 401 shows the access-code field; a 429 shows the rate-limit message. The microphone is requested alongside the connection, so a permission prompt nobody answers doesn't hold up the call."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 874,
+      "title": "AgentServer: two warm processes",
+      "description": "One worker keeps two job processes warm and serves the summed metrics on :9464. Two, not one: livekit-agents 1.9 counted a call it had accepted but not started as a full worker, so with one warm process a second caller within about 3 s got no agent (JOURNEY, 'Paths that didn't work', 2 Dec)."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 887,
+      "title": "entrypoint: one job per call",
+      "description": "`@server.rtc_session()` with no agent name means automatic dispatch: every new room gets a job. The job sets up logging, gives the framework a tracer with no exporter (its spans carry transcripts), and starts a fresh `voice.call` root span. The shutdown callback is registered before `connect`, so a call that fails early is still counted. The phone attribute is read once, at join."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 595,
+      "title": "Call.start: caller-ID lookup and greeting",
+      "description": "No phone, or a 404 from lookup, means UNKNOWN and the 'couldn't find a profile' line; a bank error means the bank-down line. Lookup is a POST so the phone number never appears in a URL or access log (decision 0004). An active customer starts UNVERIFIED and is greeted by first name; any other status starts LOCKED with an offer of a colleague. The greeting is not a caller turn, so it never counts toward a failed turn."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 967,
+      "title": "call.ended: speak the greeting, end an unknown caller",
+      "description": "The greeting is spoken from the template and added to `templates`, so the turn is labelled `template` in the metrics. An UNKNOWN call waits for the line to play and shuts the job down. Otherwise the demo call cap starts (`_call_cap`), which warns 30 s before `DEMO_CALL_MAX_S` and then ends the call."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 623,
+      "title": "Call.hear: code hears every turn first",
+      "description": "Every final transcript reaches `hear` before the LLM. It counts the turn, clears stale policy sources, catches a yes said before any of a pending question was played, runs the date path while UNVERIFIED, then a pending yes or no. It returns a line to speak, `\"\"` for silence, or `None` to let the LLM answer. This is the 'confirmations in code' half of decision 0006."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 649,
+      "title": "Call._hear_date: the date path in code",
+      "description": "Keeps the last two caller turns, so a date split at a breath ('the twelfth of April', a breath, then 'nineteen ninety') still parses. Any turn with date parts goes into `redact_texts`, which keeps it out of every later LLM request. The log line records which parts were heard, never the words. Half a date asks for the year; other partial dates ask for the full date. During a read-back, the same date again counts as a yes unless the turn refuses or the date was only Vaani's own read-back echoed back."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/dates.py",
+      "line": 129,
+      "title": "parse: reading a date of birth",
+      "description": "Standard library only. In order: ISO, numeric day-first (as in India, month-first only when that's the sole valid reading), a year said as two groups, eight digits in a row, then a month name with a day and year near it. 'may' with no day or year is the verb. It returns the parts it found, so the caller can be asked for just the missing piece; an impossible calendar date is rejected later by `_parse_dob`."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 381,
+      "title": "user_state: half a date waits for more speech",
+      "description": "When the reply would ask for the rest of a date, the hook first polls for 1.2 s. If the caller is already speaking again it stays quiet, and the next turn completes the date. Asking at once talked over the rest of the date, and on real calls that rest was then lost."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 676,
+      "title": "Call.verify_dob: one bank check per date",
+      "description": "Gated by state first, since every tool is declared in every state. A date the bank already refused is answered from `_mismatched` and never costs a second attempt; `_dob_turn` and `_checking` are set before the await, so a second date in the same turn or a concurrent tool call sends nothing. On success the session is kept, the state becomes VERIFIED and the page gets a `verified` card; an expired KYC adds a reminder."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/auth.py",
+      "line": 90,
+      "title": "CONFIRM_FROM_LEFT: read back the risky date",
+      "description": "The first date goes straight to the bank. Once the bank says two or fewer attempts are left, each new date is read back ('I heard the twelfth of April, nineteen ninety. Is that right?') and sent only on a yes, because a misheard date could lock the profile (decision 0006). The read-back line holds the heard date, so it is added to `redact_lines` and scrubbed from LLM requests."
+    },
+    {
+      "file": "src/voice_banking_agent/corebank/app.py",
+      "line": 207,
+      "title": "verify: the bank owns the lockout",
+      "description": "`failed_auth` counts wrong answers in the database, across calls, and the third one sets `status = 'locked'` in the same UPDATE. A right answer resets it and returns a session signed over the customer id, expiry and this call's id. Keeping the lockout in the bank means no agent bug can grant more attempts (decision 0004); only a person, or `make seed`, unlocks."
+    },
+    {
+      "file": "src/voice_banking_agent/agent/main.py",
+      "line": 952,
+      "title": "on_state: what changes at VERIFIED",
+      "description": "Preemptive LLM generation is switched on only now: Tempo had shown cancelled `llm.request` spans on the yes and no answers to a date read-back (JOURNEY, 'Paths that didn't work', 2 Dec). Hindi and Hinglish callers get multilingual speech to text only after verification, so a date of birth always goes through the English parser (decision 0009). Replies stay in English."
+    }
+  ],
+  "nextTour": "3 - A banking turn"
+}

@@ -34,6 +34,7 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/HLD.md` | High-level design: system context, components, production deployment, one call end to end, trust boundaries, latency, availability, security and scaling |
 | `docs/LLD.md` | Low-level design: module by module with file and line references, the auth state machine, turn handling, the core-bank API and schema, telemetry contract, config, timeouts and tests |
+| `.tours/` | Eight guided code tours for the VS Code CodeTour extension, one per path through a call (overview, call setup and verification, a banking turn, the yes/no gate, disputes and due dates routed in code, policy answers, guardrails and the LLM, observability); each step says what the code does and why. `tests/test_tours.py` fails if a step no longer lands on the code it names |
 | `docs/DEMO.md` | Demo scripts: one short call per use case, with what to say, what Vaani says back and what to show on screen |
 | `tests/demo_record.py` | `make demo-record`: plays DEMO.md scripts 1 to 9 as the caller by voice and saves both sides as audio plus a transcript in `demo/recordings/` (reseed first; `DEMO_SCRIPT=N`; `WEB_URL` defaults to the production site, `WEB_URL=http://localhost:8200` for a local stack) |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |
