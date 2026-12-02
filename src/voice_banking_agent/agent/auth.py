@@ -101,19 +101,24 @@ def _words(*phrases: str) -> re.Pattern:
 # a polite word or the action's own echo; at least one must be a yes word; and it must not be a question. Any
 # negation or refusal word makes it a no. Anything else is unclear: confirm_again once, then cancel.
 _ASSENT_PHRASES = (
-    "go ahead", "please do", "do it", "block it", "raise it", "thats right", "that is right", "yes please",
-    "of course", "kar do", "kar dijiye", "ji haan", "haan ji",
+    "go ahead", "please do", "do it", "thats right", "that is right", "yes please",
+    "of course", "kar do", "kar dijiye", "ji haan", "haan ji", "i am", "i am sure",
 )  # fmt: skip
+# an action's own echo confirms only that action: "yes, block my card" never confirms a pending dispute
+_ECHO = {
+    "block": ({"block", "card"}, ("block it",)),
+    "dispute": ({"dispute", "raise"}, ("raise it",)),
+}
 _STRONG = {
     "yes", "yeah", "yep", "yup", "haan", "haanji", "correct", "confirm", "confirmed", "absolutely", "definitely",
     "हाँ", "हां",  # Devanagari: the multilingual model can write Hindi in its own script
 }  # fmt: skip
 _WEAK = {"ok", "okay", "sure", "right", "ji", "han", "theek", "hai", "fine", "alright", "जी"}  # yes in passing
 _FILLER = {
-    "please", "uh", "um", "er", "ah", "oh", "hmm", "hm", "well", "so", "thank", "thanks", "you", "and",
+    "please", "uh", "um", "er", "ah", "oh", "hmm", "hm", "well", "so", "thank", "thanks", "and",
     "sir", "madam", "maam",
-    "vaani", "it", "that", "this", "the", "my", "card", "one", "dispute", "block", "raise", "go", "ahead",
-    "karo", "kar", "dijiye", "just", "now", "i", "am", "im", "जी",
+    "vaani", "it", "that", "this", "the", "my", "one", "go", "ahead",
+    "karo", "kar", "dijiye", "just", "now", "i", "जी",
 }  # fmt: skip
 _REFUSAL = {
     "no", "nope", "not", "never", "cannot", "cant", "dont", "didnt", "doesnt", "isnt", "wasnt", "arent", "werent",
@@ -138,10 +143,11 @@ _AUXILIARY = {
     "may",
     "was",
     "were",
+    "am",  # QA round 4, N1c: "am I right" and "yes, am I sure" are questions even when the "?" is dropped
 }
 _QUESTION_START = {
     "what", "should", "do", "does", "did", "will", "would", "how", "why", "can", "could", "is", "are", "when",
-    "where", "who", "which", "may", "shall",
+    "where", "who", "which", "may", "shall", "am",
 }  # fmt: skip
 FRUSTRATION = _words(
     "useless", "stupid", "idiot", "nonsense", "rubbish", "worst", "fed up", "waste of time", "not helping",
@@ -201,9 +207,11 @@ MONEY = re.compile(
 )
 
 
-def _assent(text: str, weak_is_yes: bool) -> str | None:
+def _assent(text: str, weak_is_yes: bool, action: str | None = None) -> str | None:
     """yes (the whole turn assents), no (any negation or refusal word) or None (anything else, a question too)."""
     plain = re.sub(r"['’`]", "", text.lower())
+    plain = re.sub(r"\bthank you\b", "thanks", plain)  # "you" alone is not a filler: "you sure" is a question
+    plain = re.sub(r"\b(kar do|karo|kar dijiye|dijiye)\s+na\b", r"\1", plain)  # "kar do na": "na" softens, not a no
     # Unicode-aware: Devanagari letters and their vowel signs stay in the word (\w alone drops the signs)
     # (the danda signs, U+0964 and U+0965, are punctuation)
     words = [w for w in re.split(r"[^\w\u0900-\u0963\u0966-\u097f]+", plain) if w]
@@ -213,14 +221,18 @@ def _assent(text: str, weak_is_yes: bool) -> str | None:
         return None
     joined = " " + " ".join(words) + " "
     echoed = False
-    for phrase in _ASSENT_PHRASES:
+    # the read-back and offers (no action) take either echo, as spec 3.1 lists them; a write takes only its own
+    pairs = [_ECHO[action]] if action in _ECHO else list(_ECHO.values()) if action is None else []
+    echo_words = set().union(*(w for w, _ in pairs))
+    echo_phrases = tuple(p for _, ps in pairs for p in ps)
+    for phrase in (*_ASSENT_PHRASES, *echo_phrases):
         if f" {phrase} " in joined:
             joined, echoed = joined.replace(f" {phrase} ", " "), True
     rest = joined.split()
     if any(w in _AUXILIARY for w in rest):
         return None
     yes_words = _STRONG | (_WEAK if weak_is_yes else set())
-    if not all(w in yes_words or w in _WEAK or w in _FILLER for w in rest):
+    if not all(w in yes_words or w in _WEAK or w in _FILLER or w in echo_words for w in rest):
         return None
     return "yes" if echoed or any(w in yes_words for w in rest) else None
 
@@ -230,9 +242,10 @@ def answer(text: str) -> str | None:
     return _assent(text, weak_is_yes=True)
 
 
-def write_answer(text: str) -> str | None:
-    """A block or a dispute: a word that only means yes is needed; "ok" or "ji" alone is asked again."""
-    return _assent(text, weak_is_yes=False)
+def write_answer(text: str, action: str | None = None) -> str | None:
+    """A block or a dispute: a word that only means yes is needed; "ok" or "ji" alone is asked again. Only this
+    action's own echo counts ("yes, block my card" confirms a block, never a dispute)."""
+    return _assent(text, weak_is_yes=False, action=action)
 
 
 def dispute_cue(text: str) -> str | None:
@@ -642,7 +655,7 @@ class Call:
 
     async def _hear_answer(self, text: str) -> str | None:
         what = self.pending[0]
-        ans = answer(text) if what == "dob" else write_answer(text)
+        ans = answer(text) if what == "dob" else write_answer(text, what)
         if ans is None:
             self._confirm(what, "unclear")
             if self._unclear == 0:

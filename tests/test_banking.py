@@ -18,7 +18,7 @@ from prometheus_client import REGISTRY
 
 from voice_banking_agent.agent import dates, metrics
 from voice_banking_agent.agent import main as agent_main
-from voice_banking_agent.agent.auth import FAILED, IST, MAX_OFFERS, Call, State, answer, candidates, guard
+from voice_banking_agent.agent.auth import FAILED, IST, MAX_OFFERS, Call, State, answer, candidates, guard, write_answer
 from voice_banking_agent.agent.bank import BankError
 from voice_banking_agent.agent.main import DOB_PLACEHOLDER, READBACK_PLACEHOLDER, TOOLS
 from voice_banking_agent.agent.speech import (
@@ -1738,6 +1738,7 @@ def test_n1b_a_clear_yes_raises_the_dispute(said):
     bank = rohan()
     c = Caller(bank)
     run(c.call.route("Swiggy charged me twice"))
+    said = said.replace("block it", "raise it")  # a dispute takes its own echo, never "block it" (QA round 4)
     c.hear(said)
     assert bank.count("dispute") == 1, said
 
@@ -1812,3 +1813,33 @@ def test_review4_listed_phrases_with_auxiliary_words_still_write(said):
     c.tool(c.call.block_card("debit", None, "lost"))
     c.hear(said)
     assert bank.count("block") == 1, said
+
+
+# QA round 4 (N1c): "am" and "you" are not fillers, an echo confirms only its own action, "kar do na" is a yes
+@pytest.mark.parametrize("said", ["am I right", "am I sure", "you sure", "right am I"])
+def test_n1c_a_question_with_am_or_you_is_no_readback_yes(said):
+    assert answer(said) is None
+
+
+@pytest.mark.parametrize("said", ["yes am I", "yes, am I right", "yes am I sure", "yes, you sure"])
+@pytest.mark.parametrize("action", ["block", "dispute"])
+def test_n1c_a_question_with_am_or_you_writes_nothing(said, action):
+    assert write_answer(said, action) is None
+
+
+@pytest.mark.parametrize("said", ["yes I am", "yes I am sure", "kar do na", "haan kar do na", "thank you, yes"])
+@pytest.mark.parametrize("action", ["block", "dispute"])
+def test_n1c_clear_yeses_still_write(said, action):
+    assert write_answer(said, action) == "yes"
+
+
+def test_n1c_an_echo_confirms_only_its_own_action():
+    assert write_answer("yes, block my card", "block") == "yes"
+    assert write_answer("yes, block my card", "dispute") is None
+    assert write_answer("yes, raise it", "dispute") == "yes"
+    assert write_answer("yes, raise the dispute", "block") is None
+
+
+@pytest.mark.parametrize("said", ["mat karo na", "nahi na"])
+def test_n1c_a_softening_na_never_turns_a_no_into_yes(said):
+    assert write_answer(said, "block") == "no"
