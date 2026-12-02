@@ -1,17 +1,21 @@
 """Web service: serves the call page and mints short-lived LiveKit tokens for the demo callers."""
 
 import logging
+import math
 import os
 import secrets
-from datetime import timedelta
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from livekit import api
+from opentelemetry import metrics
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from voice_banking_agent import telemetry
 from voice_banking_agent.config import refuse_example_secrets
@@ -45,11 +49,44 @@ app = FastAPI(title="Gyaan Bank call page")
 app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
 
 INDEX = Path(__file__).with_name("index.html")
-PHONE_TO_NAME = {phone: name for name, phone, *_ in DEMO_CALLERS}
+PHONE_TO_CALLER = {phone: (i + 1, name) for i, (name, phone, *_) in enumerate(DEMO_CALLERS)}  # id = seed order
+
+_meter = metrics.get_meter("voice_banking_agent.web")
+_issued = _meter.create_counter("web_token_issued", description="Call tokens issued")
+_rejected = _meter.create_counter("web_token_rejected", description="Token requests refused, by reason")
+
+# Public-demo limits (ADR 0010). Known limit: in-process state, exact for one uvicorn process; a restart resets it.
+# A second process or replica would need a shared store (Redis).
+_hits: dict[str, deque[float]] = {}  # client IP -> monotonic times of tokens issued in the last 60 s
+_daily = {"day": None, "n": 0}  # tokens issued on this Asia/Kolkata day, all IPs together
+IST = timezone(timedelta(hours=5, minutes=30))  # no DST, and no tzdata needed in the slim image
 
 
 class TokenRequest(BaseModel):
     phone: str
+    code: str = ""
+
+
+def _int_env(name: str, default: int) -> int:
+    return int(os.environ.get(name) or default)
+
+
+def _reject(reason: str, status: int, detail: str, retry_after: int | None = None):
+    _rejected.add(1, {"reason": reason})
+    headers = {"Retry-After": str(retry_after)} if retry_after else None
+    raise HTTPException(status, detail, headers=headers)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=(), payment=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if request.headers.get("x-forwarded-proto") == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
 
 
 @app.get("/")
@@ -64,14 +101,55 @@ def favicon():
 
 @app.get("/callers")
 def callers():
-    return [{"name": name, "phone": phone} for name, phone, *_ in DEMO_CALLERS]
+    return [
+        {"name": name, "phone": phone, "scenario": note, "language": language}
+        for name, phone, _dob, language, _city, note in DEMO_CALLERS
+    ]
 
 
 @app.post("/token")
-def token(req: TokenRequest):
-    name = PHONE_TO_NAME.get(req.phone)
-    if name is None:
-        raise HTTPException(400, "unknown demo caller")
+async def token(request: Request):
+    # No await after the checks below, so check-then-count cannot interleave between requests.
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        _reject("bad_request", 415, "send JSON")  # forces a CORS preflight, which fails cross-origin
+    try:
+        req = TokenRequest.model_validate_json(await request.body())
+    except ValidationError:
+        _reject("bad_request", 422, "invalid request")
+    expected = os.environ.get("DEMO_ACCESS_CODE", "")
+    if expected and not secrets.compare_digest(req.code.encode(), expected.encode()):
+        _reject("access_code", 401, "access code required")
+    caller = PHONE_TO_CALLER.get(req.phone)
+    if caller is None:
+        _reject("unknown_caller", 400, "unknown demo caller")
+    customer_id, name = caller
+
+    # Client IP: last X-Forwarded-For entry (set by nginx); none = host or container, exempt from the per-IP limit.
+    ip = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    if ip:
+        now = time.monotonic()
+        hits = _hits.setdefault(ip, deque())
+        while hits and now - hits[0] >= 60:
+            hits.popleft()
+        if len(hits) >= _int_env("DEMO_TOKENS_PER_MIN_PER_IP", 6):
+            _reject(
+                "rate_limit",
+                429,
+                "too many calls from this address, try again in a minute",
+                math.ceil(60 - (now - hits[0])),
+            )
+    ist = datetime.now(IST)
+    if _daily["day"] != ist.date():
+        _daily.update(day=ist.date(), n=0)
+    if _daily["n"] >= _int_env("DEMO_CALLS_PER_DAY", 300):
+        midnight = (ist + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        _reject(
+            "daily_cap",
+            429,
+            "the demo has reached today's call limit, try again tomorrow",
+            math.ceil((midnight - ist).total_seconds()),
+        )
+
     suffix = secrets.token_hex(6)
     room = f"call-{suffix}"
     jwt = (
@@ -83,8 +161,12 @@ def token(req: TokenRequest):
         .with_ttl(timedelta(minutes=15))
         .to_jwt()
     )
+    if ip:
+        hits.append(now)
+    _daily["n"] += 1
+    _issued.add(1)
     telemetry.call_id.set(room)
-    telemetry.log(log, logging.INFO, "token issued", caller=name, phone=req.phone)
+    telemetry.log(log, logging.INFO, "token issued", customer_id=customer_id, room=room)
     return {"url": LIVEKIT_PUBLIC_URL, "token": jwt, "room": room}
 
 

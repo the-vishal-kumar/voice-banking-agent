@@ -1,0 +1,38 @@
+# 8. Guardrails and what the LLM never sees
+
+Status: accepted, 2 Dec 2026
+
+## Context
+The LLM is hosted by someone else, its requests are logged by someone else, and a caller can say anything to it. A caller's date of birth is the second factor for the bank, so it must never reach the LLM. Callers may also try to inject instructions, ask for money to be moved, or read a full number out of the model.
+
+## Decision: the date of birth never reaches the LLM (M1)
+Three parts, all required.
+
+1. **Gate in `Vaani.llm_node`.** While the caller is not VERIFIED, if the last user message has any date part or 4 or more digits in a row, `llm_node` returns an empty stream and makes no request. Every request passes this node, including preemptive generation (checked in livekit-agents 1.9.0).
+2. **Scrub in `Vaani.llm_node`.** In every request copy of the history, `scrub()` replaces two kinds of message with a placeholder:
+   - earlier date turns, kept in `Call.redact_texts` (the texts heard while not verified that had date parts);
+   - read-back lines, kept in `Call.redact_lines`.
+
+   The read-back part is the one we added after the pre-flight check. `session.say` commits its line to the history (`add_to_chat_ctx=True`). The `mismatch` and `dob_confirm` lines speak the heard date, so a date of birth could have reached the LLM as an assistant message. Now those lines become `[date of birth read back; handled by code]`.
+3. **History placeholder.** In `on_user_turn_completed`, while not verified, a turn with date parts has its content replaced by `[date of birth given; handled by code]` before it is committed.
+
+The spec says `redact_turns`, meaning turn indices. We track the texts, because chat items carry no turn number. Code-handled turns also raise `StopResponse`, which returns before the user message is added to the history.
+
+**Known limit.** A date the parser can't read is not seen as a date, so it can still reach the LLM. The clearest case is Hindi number words. Hindi and Hinglish callers stay on `en-IN` speech to text until they are VERIFIED, which narrows this (see [0009](0009-language-scope.md)). A date said in Hindi words is still not covered.
+
+## Decision: other guardrails
+- **Injection and money movement are caught before the LLM.** Two regexes in `Call.screen` run in a fixed order: injection first, then money movement, then a frustration cue. A match speaks a fixed line and no LLM call is made. The LLM may also call `decline_request` for advice, off-topic, unsupported or injection, so the two layers back each other. Each event counts in `voice_guardrail_events{kind,by}` with `by` set to `code` or `llm`.
+- **No full number is spoken.** Every LLM text reply is held until the stream ends. After removing spaces and hyphens between digits, a run of 5 or more digits, or 5 or more digit words in a row, replaces the reply with `number_redacted`. Templates only use the last 4 digits.
+- **FAQ answers must be grounded.** After `search_policy`, `faq.grounded_answer` checks every number in the answer against the source text. A failure speaks `faq_unsure` (see [0007](0007-faq-lexical-retrieval.md)).
+- **No money-moving tool.** The 9 tools are fixed, and a test guards the list.
+- **Bank text stays out.** Transaction descriptions and merchant names go into templates only (see [0006](0006-facts-from-templates-confirmations-in-code.md)).
+- **Logs carry no caller text.** A guardrail event writes a span event and a log line with only the kind and who caught it.
+
+## Decision: no transcript masking on the page
+We don't mask the transcript on the call page. The page shows the caller their own words, in their own browser, so masking hides nothing from anyone who shouldn't see it and makes the page harder to use. The guarantee we make is about the LLM and the logs, not about the caller's own screen. If the page ever shows another person's calls, this changes.
+
+## Consequences
+- A change to livekit-agents can break part 2 or 3 without a test failing in the library. The eval harness runs the turn hook itself, because `AgentSession.run(user_input=...)` skips it.
+- The placeholders cost nothing at run time, and the LLM can still tell that a date was given.
+- Regexes miss paraphrased injections. The LLM's own `decline_request` and the lack of a money-moving tool are what limit the harm.
+- The number filter can drop a good reply, and then the caller hears `number_redacted`. We accept that for a bank.

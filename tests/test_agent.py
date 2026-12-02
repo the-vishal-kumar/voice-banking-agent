@@ -170,12 +170,17 @@ def test_mismatch_then_locked():
             {"verified": False, "locked": True, "attempts_left": 0},
         ]
     )
-    # through hear(), the path a spoken date takes: the third wrong date is checked and locks, never a handoff
+    # through hear(), the path a spoken date takes: the third wrong date is checked and locks, never a handoff.
+    # After the first mismatch each new date is read back and sent only on a yes (M8, S1).
     assert "two attempts left" in run(call.hear("the first of January, nineteen ninety one"))
     assert call.state is State.UNVERIFIED
-    assert "one attempt left" in run(call.hear("2nd Jan 1991"))
+    assert run(call.hear("2nd Jan 1991")) == LINES["dob_confirm"].format(
+        heard_date="the second of January, nineteen ninety-one"
+    )
+    assert "one attempt left" in run(call.hear("yes"))
     assert call.state is State.UNVERIFIED
-    assert run(call.hear("January 3 1991")) == LINES["locked"]
+    assert run(call.hear("January 3 1991")).startswith("I heard the third of January")
+    assert run(call.hear("yes, that's right")) == LINES["locked"]
     assert call.state is State.LOCKED
     assert stub.calls[1:] == [("verify", 7, "1991-01-01"), ("verify", 7, "1991-01-02"), ("verify", 7, "1991-01-03")]
 
@@ -224,7 +229,8 @@ def test_handoff():
     assert stub.calls[1] == (
         "handoff",
         7,
-        "Caller asked for a human. State: UNVERIFIED. Topic: balance enquiry.",
+        "Handoff reason: request. Identity: not verified. Language: en. Asked about: nothing yet. "
+        "Done on this call: nothing. Still open: nothing. Failed turns: 0.",
     )
 
 
@@ -301,7 +307,7 @@ def test_bank_client_requests_and_errors(monkeypatch):
 
 def test_every_tool_declared_in_every_state():
     # a tool left out of the request made Groq refuse the reply when the model called it: declare all, gate in code
-    assert [t.info.name for t in TOOLS] == ["verify_date_of_birth", "get_balance", "request_human"]
+    assert len(TOOLS) == 9  # the exact list is checked in test_banking.py (A1)
     assert {t.info.name for t in agent_main.Vaani().tools} == {t.info.name for t in TOOLS}
 
 
@@ -313,7 +319,7 @@ AARAV = "+915000000001"
 def test_callers_first_is_aarav():
     callers = TestClient(app).get("/callers").json()
     assert len(callers) == 10
-    assert callers[0] == {"name": "Aarav Sharma", "phone": AARAV}
+    assert callers[0]["name"] == "Aarav Sharma" and callers[0]["phone"] == AARAV
 
 
 def test_token_unknown_phone_is_400():
@@ -408,7 +414,7 @@ def test_u1_counters_add_up_across_finished_processes(tmp_path):
     "setup, outcome",
     [
         (lambda c: setattr(c, "state", State.HANDED_OFF), "handed_off"),
-        (lambda c: (setattr(c, "state", State.VERIFIED), setattr(c, "balance_served", True)), "resolved"),
+        (lambda c: (setattr(c, "state", State.VERIFIED), setattr(c, "resolved", True)), "resolved"),
         (lambda c: (setattr(c, "state", State.VERIFIED), setattr(c, "bank_error", True)), "bank_down"),
         (lambda c: setattr(c, "state", State.LOCKED), "locked"),
         (lambda c: setattr(c, "state", State.UNKNOWN), "unknown_caller"),
@@ -632,7 +638,8 @@ def test_one_verify_per_caller_turn():
     assert run(call.verify_dob("1990-04-12")) == ""  # a second date in the same turn waits
     assert [c[0] for c in stub.calls] == ["lookup", "verify"]
     call.turn += 1
-    assert run(call.verify_dob("1990-04-12")) == LINES["verified"].format(first_name="Aarav")
+    assert run(call.verify_dob("1990-04-12")).startswith("I heard")  # read back before the next attempt
+    assert run(call.hear("yes")) == LINES["verified"].format(first_name="Aarav")
 
 
 def test_same_date_in_flight_across_turns_reaches_the_bank_once():
@@ -835,3 +842,35 @@ def test_speech_to_text_stream_counted_once():
     for rid in ("a", "a", "a", "b"):
         stt.emit("metrics_collected", SimpleNamespace(request_id=rid))
     assert counter._value.get() - before == 2
+
+
+def test_finalise_counts_quiet_in_audio_time_not_wall_clock(monkeypatch):
+    """A stall in the audio path (a degraded link) is not quiet: a 0.1 s pause between words that arrives over
+    1.5 s of wall clock must not finalise and cut the sentence."""
+    from types import SimpleNamespace
+
+    from livekit import rtc
+    from livekit.agents.voice.audio_recognition import _STTPipelineContextVar
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(agent_main.time, "monotonic", lambda: clock["t"])
+    flushes: list[float] = []
+    _STTPipelineContextVar.set(SimpleNamespace(_recognize_stream=SimpleNamespace(flush=lambda: flushes.append(1))))
+    session = SimpleNamespace(user_state="listening", userdata=SimpleNamespace(finalised=0))
+
+    def frame(level: int) -> rtc.AudioFrame:
+        import array
+
+        return rtc.AudioFrame(array.array("h", [level] * 160).tobytes(), 16000, 1, 160)  # 10 ms
+
+    async def audio():
+        for i in range(120):  # "the twelfth of April, | nineteen ninety": speech, a 0.1 s pause, speech
+            pause = 50 <= i < 60
+            yield frame(50 if pause else 8000)
+            clock["t"] += 0.15 if pause else 0.01  # the pause's frames arrive late: 1.5 s of wall clock
+
+    async def run():
+        return [f async for f in agent_main._finalise_in_quiet(audio(), session)]
+
+    assert len(asyncio.run(run())) == 120
+    assert flushes == []

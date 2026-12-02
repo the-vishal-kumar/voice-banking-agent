@@ -293,6 +293,7 @@ class Generator:
             if due_in_days is not None
             else statement + dt.timedelta(days=20)
         )
+        statement = due - dt.timedelta(days=20)  # the random draw above stays, so the seed's rng stream is unchanged
         spent = Decimal(0)
         for _ in range(self.rng.randint(6, 30)):
             name, low, high = self.rng.choice(CARD_MERCHANTS)
@@ -370,7 +371,7 @@ class Generator:
                 summary,
                 status,
                 created,
-                created + dt.timedelta(days=7 if kind == "dispute" else 3),
+                created + dt.timedelta(days=7 if kind in ("dispute", "complaint") else 3),
             )
         )
 

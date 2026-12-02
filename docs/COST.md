@@ -64,6 +64,8 @@ Two profiles for the same 3-minute call:
 
 With Hindi or Hinglish on the multilingual model, speech to text rises to $0.0174 (A) or $0.0081 (B). That adds $0.001–0.003 per call.
 
+**FAQ turns (2 Dec 2026).** A policy question adds one LLM request on top of the 5 above, because the second pass writes the answer from the retrieved passages. One request at the section 1 sizes is 2,500 × $0.33 / 1M + 100 × $0.71 / 1M = $0.000825 + $0.000071 = **$0.000896, about $0.0009**. At 1 call in 4 asking a policy question (the share the FAQ-cache lever in section 5 uses) that is 0.25 × $0.000896 = **+$0.00022 per call**: A goes from $0.0045 to $0.0047 for the LLM, and B (half the input at $0.165) from $0.0034 to $0.0036, because a B request costs $0.00069 and 0.25 × $0.00069 = +$0.00017. Treat $0.0009 as a floor: the second pass carries the passages, so its input is likely a bit larger than 2,500 tokens, and each extra 500 input tokens add about $0.00017 to that request. Not measured yet.
+
 **Today's demo call** (date of birth, balance, one small-talk reply, about 1.5 minutes, about 410 characters, 3 LLM calls of about 600 tokens) (since 2 Dec the date of birth is read and checked in code with no spoken LLM reply; the framework still starts a request on that turn and cancels it, so whether it is billed is not yet measured) works out to about $0.020, or ₹1.9, at list price, with no phone line.
 
 ## 4. Monthly totals
@@ -101,6 +103,17 @@ At the 1M tier, scaling the agent nodes down at night would cut about 30–40% f
 
 Cells show A / B in dollars. At 100 calls the server is 70% of the bill, about $0.20 per call. From 10,000 calls a month the per-call cost is set by the vendors, not the servers.
 
+**Re-run with the FAQ request (2 Dec 2026).** The table above is the 5-request baseline. The extra FAQ request at 1 call in 4 adds $0.000224 per call to A and $0.000172 to B. Servers, phone, speech and bandwidth don't change, so the $40 `vc2-4c-8gb` row and the node counts stand.
+
+| Calls/month | Extra per call, A / B | Extra per month, A / B | **Total A** | **Total B** | Per call B |
+|---|---|---|---|---|---|
+| 100 | +$0.00022 / +$0.00017 | +$0.02 / +$0.02 | $49 | $48 | $0.48 (unchanged) |
+| 10,000 | same | +$2.24 / +$1.72 | $847 (was 845) | $679 (was 677) | $0.068 (₹6.4) |
+| 100,000 | same | +$22 / +$17 | $7,730 (was 7,708) | $6,044 (was 6,027) | $0.060 (₹5.7) |
+| 1,000,000 | same | +$224 / +$172 | $74,906 (was 74,682) | $58,043 (was 57,871) | $0.058 (₹5.4) |
+
+That is +0.3% of the bill at every volume, so it doesn't move the per-call figures at the precision shown. The headline figures elsewhere in this file stay on the baseline. Groq's rate limit below also rises by 5% (5 requests a call become 5.25), with the same conclusion at each tier.
+
 ### The other lines
 
 | Line | Per call | At 1M calls/month | Cost |
@@ -124,7 +137,8 @@ Figures are monthly savings at 1M calls, starting from profile A ($74.7K).
 |---|---|---|---|
 | Template turns (facts spoken from code) | **built** | 3 LLM calls instead of 5 on the balance path. Already in profile A: without templates it would be about 8 calls a call, not 5 | avoids about +$2.7K, and keeps numbers out of the model |
 | Voice-gated speech to text, with pre-roll | planned | billed audio drops from 3.0 to 1.4 min a call; upload bandwidth halves | **−$7.7K** |
-| Audio cache for fixed sentences | planned | **0% today**: every happy-path line carries a first name or a number. About 20% once lines are split ("Namaste Aarav," + a cached "this is Vaani from Gyaan Bank…"), as long as the joins don't sound stitched | **−$8.1K** |
+| Audio cache for fixed sentences | templates split (2 Dec 2026), cache not measured | The templates are now split into fixed and variable sentences ("Namaste Aarav," + a cached "this is Vaani from Gyaan Bank…"), so the fixed part can be cached. The 20% saving is still an assumption until the fixed share is measured, and holds only if the joins don't sound stitched | **−$8.1K** at 20% |
+| Multilingual speech to text (`multi`) for Hindi and Hinglish callers | built (2 Dec 2026), used after verification | $0.0058/min against $0.0048 for English, +$0.0010/min (about 21%). Per call that is +$0.0014 on B (1.4 min) and +$0.0030 on A (3.0 min). Dashboards price `multi` at the English rate, so they under-report speech to text on these calls by the same $0.0010/min | up to **+$1.4K** (B) or **+$3.0K** (A) if every caller is Hindi or Hinglish; scales with their share |
 | Provider prompt caching | automatic on Groq for gpt-oss, but probably not hitting yet | half price on the shared prefix. Needs a byte-identical prefix of at least 128–1,024 tokens. Every tool is declared in every state (since 2 Dec), so the tool list no longer splits the prefix by auth state. Verify with `cached_tokens` from the usage field | **−$1.0K** |
 | Reply cap (200 tokens) | **built** | caps the worst case at 5 × 200 output tokens = $0.0007 a call. The typical call is already under it | protects against runaway replies, saves little |
 | Cancel on barge-in | framework default, not verified on this stack | sentences not yet sent to TTS, and LLM tokens not yet generated, aren't billed | small, not measured |
@@ -134,6 +148,8 @@ Figures are monthly savings at 1M calls, starting from profile A ($74.7K).
 | Piper (CPU) instead of Aura-2 | planned (not in the code yet) | removes the largest line for an assumed 4 more agent nodes ($640). Plainer voice, fewer Indian voices | about **−$31K** |
 | Indian TTS (e.g. Sarvam Bulbul) | not tried | $0.016–0.032 per 1,000 characters, unconfirmed; helps with data residency | 0 to −$15K |
 | Autoscaling agent nodes overnight | not built | 30–40% of the agent line | about −$0.5K |
+
+Measured 2 Dec 2026 from the eval transcripts (4 runs of the 15 scenarios, the caller turns after the date of birth): fixed sentences are 22.8% of the characters Vaani spoke (3,146 of 13,795). That is the most an audio cache of fixed sentences could save on speech synthesis for this mix.
 
 Decision 8's planned items (gating, audio cache, prompt cache) together take A to B: **−$16.8K a month, −22%**. The FAQ cache and the Growth plan take it to about $52.5K, or ₹4.9 a call.
 

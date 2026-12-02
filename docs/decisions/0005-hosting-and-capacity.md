@@ -28,3 +28,6 @@ Memory budget on the 8 GB box: container limits add up to 5,504 MiB for what run
 - **More than a handful of concurrent calls** (the box hasn't been load-tested past two at once): split LiveKit and the agent onto dedicated-CPU nodes first, as in `docs/COST.md` (10,000 calls a month: two servers, about $120).
 - **The banking phase's reserve isn't enough**, or Tempo or Prometheus keep growing past their limits at 14 days: move observability to its own box before cutting retention.
 - **A real bank:** its own cloud or region (data residency), at least two nodes, and monitoring from outside the box. The full path from 100 to 1,000,000 calls a month is in `docs/COST.md`, section 4.
+
+## Revised 2 Dec 2026 (banking phase)
+The 1,152 MiB reserve stays unused after this phase. Policy search is BM25 in the agent process, about 0 MiB, and the new rate limiter's state is negligible (see [0007](0007-faq-lexical-retrieval.md)). We keep the reserve for a later Hindi voice or a speech fallback (see [0009](0009-language-scope.md)).

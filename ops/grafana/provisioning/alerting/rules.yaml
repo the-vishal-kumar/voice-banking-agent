@@ -365,3 +365,83 @@ groups:
           __panelId__: "10"
         labels:
           severity: warning
+
+      - uid: vba-injection-spike
+        title: "Injection attempts spike"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(voice_guardrail_events_total{kind=\"injection\"}[15m]))"
+              instant: true
+              range: false
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [4.5] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        annotations:
+          summary: "Five or more prompt-injection attempts were caught in 15 minutes"
+          runbook: injection-spike.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/injection-spike.md
+          __dashboardUid__: vba-calls
+          __panelId__: "112"
+        labels:
+          severity: warning
+
+      - uid: vba-demo-cap
+        title: "Demo call cap reached"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: "sum(increase(web_token_rejected_total{reason=\"daily_cap\"}[10m]))"
+              instant: true
+              range: false
+              intervalMs: 15000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [0] } }]
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        annotations:
+          summary: "The daily demo call cap rejected at least one token request in 10 minutes"
+          runbook: demo-cap.md
+          runbook_url: https://github.com/the-vishal-kumar/voice-banking-agent/blob/main/docs/runbooks/demo-cap.md
+          __dashboardUid__: vba-calls
+          __panelId__: "115"
+        labels:
+          severity: warning

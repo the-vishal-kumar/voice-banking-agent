@@ -17,3 +17,9 @@ A separate HTTP service (FastAPI) in front of the database, because that's how a
 
 ## Data
 Generated, never copied: a fixed seed and date always build the same bank (200 customers, about 43,000 transactions over 6 months, cards, loans, tickets). Phone numbers use +91 5…, which isn't a mobile range in India. Ten demo callers each exercise one scenario; they're listed in the README.
+
+## Revised 2 Dec 2026
+- **A duplicate dispute returns `due_by`.** The second request for the same transaction now gets the existing ticket's due date, so the agent can say when to expect a reply.
+- **A dispute on a credit gets 422.** The detail is `only a debit can be disputed`.
+- **The seed is relative to the seed day.** Dates are set from the day of seeding, for example Kabir's statement date is the due date minus 20 days. A fixed seed on a fixed day still builds the same bank. Every seeded complaint uses a 7-day SLA.
+- **A daily reseed at 04:00 IST**, run by a cron job on the host, so the relative dates never go stale.

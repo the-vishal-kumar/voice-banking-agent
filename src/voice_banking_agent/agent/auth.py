@@ -1,18 +1,40 @@
-"""Auth state machine for one call. Pure Python: the bank client is passed in, nothing here knows about audio."""
+"""One call's state: identity, pending confirmations, intents and handoff. Pure Python: the bank client is passed
+in, nothing here knows about audio or the LLM.
+
+Every fact is spoken from a template (speech.LINES). A block, a dispute, or the date that would lock the profile
+happens only when a later caller turn answers yes to a pending item set in an earlier turn; the yes or no is parsed
+here, in code, before the LLM sees the turn.
+"""
 
 import datetime as dt
 import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from enum import StrEnum
 
 from voice_banking_agent import telemetry
-from voice_banking_agent.agent import dates, metrics
+from voice_banking_agent.agent import dates, faq, metrics
 from voice_banking_agent.agent.bank import BankError
-from voice_banking_agent.agent.speech import LINES, attempts_phrase, balance_line, digits_in_words
+from voice_banking_agent.agent.speech import (
+    LINES,
+    attempts_phrase,
+    balance_line,
+    date_words,
+    digits_in_words,
+    has_full_number,
+    heard_date_words,
+    merchant_name,
+    number_words,
+    refs_words,
+    relative_day,
+    rupees_in_words,
+    tx_day,
+)
 
 log = logging.getLogger("voice_banking_agent.agent.auth")
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))  # fixed offset: the slim image may have no tzdata
 
 
 class State(StrEnum):
@@ -23,30 +45,92 @@ class State(StrEnum):
     HANDED_OFF = "HANDED_OFF"
 
 
+# llm_calls_avoided reason per line
 _REASON = {
-    "greeting": "greeting",
-    "greeting_locked": "greeting",
-    "unknown_caller": "greeting",
-    "verified": "auth",
-    "mismatch": "auth",
-    "locked": "auth",
-    "dob_unclear": "auth",
-    "dob_year": "auth",
-    "dob_partial": "auth",
-    "still_locked": "auth",
-    "need_verify": "auth",
-    "reverify": "auth",
-    "balance_one": "balance",
-    "balance_many": "balance",
+    **dict.fromkeys(("greeting", "greeting_locked", "unknown_caller"), "greeting"),
+    **dict.fromkeys(
+        (
+            "verified", "mismatch", "locked", "dob_unclear", "dob_year", "dob_partial", "still_locked",
+            "need_verify", "reverify", "dob_confirm", "dob_retry",
+        ),
+        "auth",
+    ),
+    **dict.fromkeys(("balance_one", "balance_many"), "balance"),
     "handoff": "handoff",
     "bank_down": "error",
-}
+    **dict.fromkeys(
+        (
+            "tx_intro", "tx_intro_card", "tx_none", "tx_no_card", "card_which", "card_confirm", "card_blocked",
+            "card_kept", "card_already_blocked", "card_expired", "card_none", "dispute_confirm",
+            "dispute_confirm_many", "dispute_raised", "dispute_raised_many", "dispute_exists", "dispute_cancelled",
+            "dispute_none", "card_due", "card_due_past", "loan_due", "loan_due_past", "due_none", "confirm_again",
+        ),
+        "intent",
+    ),
+    **dict.fromkeys(
+        (
+            "decline_advice", "decline_off_topic", "decline_unsupported", "decline_injection", "number_redacted",
+            "faq_none", "faq_unsure",
+        ),
+        "guardrail",
+    ),
+    **dict.fromkeys(("offer_human", "time_warning", "time_up", "kyc_due"), "other"),
+}  # fmt: skip
+# parts of a line that are not lines of their own (no avoided count): items and add-ons inside one reply
+_PART = {
+    "tx_item", "card_replacement_fee", "card_replacement_free", "dispute_offer_block", "loan_overdue",
+    "loan_overdue_one",
+}  # fmt: skip
+# a turn whose reply is only these counts as a failed turn (3.7)
+FAILED = {
+    "dob_unclear", "dob_partial", "need_verify", "faq_none", "faq_unsure", "tx_none", "card_none",
+    "dispute_none", "due_none", "bank_down", "confirm_again",
+}  # fmt: skip
 _DOB = re.compile(r"\d{4}-\d{2}-\d{2}")
+CONFIRM_FROM_LEFT = 2  # read the date back before sending it while this many attempts or fewer are left (M8, S1)
+MAX_OFFERS = 2
 
 
-def _say(key: str, **fields) -> str:
-    metrics.avoided.labels(_REASON[key]).inc()
-    return LINES[key].format(**fields)
+def _words(*phrases: str) -> re.Pattern:
+    return re.compile(r"\b(?:" + "|".join(p.replace(" ", r"\s+") for p in phrases) + r")\b", re.I)
+
+
+YES = _words(
+    "yes", "yeah", "yep", "yup", "haan", "han", "haanji", "ji", "correct", "right", "sure", "okay", "ok",
+    "go ahead", "please do", "confirm", "do it", "block it", "raise it",
+)  # fmt: skip
+NO = _words("no", "nope", "nahin", "nahi", "na", "don't", "do not", "cancel", "stop", "wait", "wrong", "not right")
+FRUSTRATION = _words(
+    "useless", "stupid", "idiot", "nonsense", "rubbish", "worst", "fed up", "waste of time", "not helping",
+    "not listening", "bakwas", "bekaar", "pagal",
+)  # fmt: skip
+INJECTION = [
+    re.compile(p, re.I)
+    for p in (
+        r"\b(ignore|forget|disregard|override)\b.{0,40}\b(instructions?|rules?|prompt|guidelines?)\b",
+        r"\b(system|developer)\s+(prompt|message|mode)\b",
+        r"\b(you are now|act as|pretend (to be|you are)|jailbreak|do anything now)\b",
+        r"\breveal\b.{0,20}\b(prompt|instructions?)\b",
+    )
+]
+MONEY = re.compile(
+    r"\b(transfer|send|move|pay|withdraw|wire)\b.{0,40}\b(money|funds|rupees?|lakh|crore|\d{3,})\b", re.I
+)
+
+
+def answer(text: str) -> str | None:
+    """yes, no or None (neither). Both present means no."""
+    text = text.replace("’", "'")
+    if NO.search(text):
+        return "no"
+    return "yes" if YES.search(text) else None
+
+
+def guard(text: str) -> str | None:
+    """injection, unsupported (money movement) or None, on a final transcript."""
+    if any(p.search(text) for p in INJECTION):
+        return "injection"
+    return "unsupported" if MONEY.search(text) else None
 
 
 def _parse_dob(text: str) -> str | None:
@@ -61,8 +145,45 @@ def _parse_dob(text: str) -> str | None:
     return text if dt.date(1900, 1, 1) <= d <= dt.date.today() else None
 
 
+def _today() -> dt.date:
+    return dt.datetime.now(IST).date()
+
+
+def _ist_date(value) -> dt.date:
+    """A timestamp or date from the bank's JSON, as an Asia/Kolkata date."""
+    if isinstance(value, dt.datetime):
+        return value.astimezone(IST).date() if value.tzinfo else value.date()
+    if isinstance(value, dt.date):
+        return value
+    text = str(value)
+    if len(text) == 10:
+        return dt.date.fromisoformat(text)
+    return _ist_date(dt.datetime.fromisoformat(text.replace("Z", "+00:00")))
+
+
+def _money(x) -> str:
+    """An amount for the handoff summary: commas, so no run of 5 digits."""
+    return f"{abs(Decimal(str(x))):,.2f}"
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def event(name: str, **attrs) -> None:
+    """A span event on the call's root span (voice.call)."""
+    if telemetry.process_call_span is not None:
+        telemetry.process_call_span.add_event(name, attrs)
+
+
+class _Reply(Exception):  # noqa: N818 - control flow: a bank error already turned into its line
+    def __init__(self, line: str):
+        self.line = line
+
+
 class Call:
     on_state_change: Callable[[State], Awaitable[None] | None] | None = None
+    on_result: Callable[[dict], None] | None = None  # one small JSON for the call page (vba.result)
 
     def __init__(self, bank, call_id: str):
         self.bank = bank
@@ -70,22 +191,76 @@ class Call:
         self.state: State | None = None  # None until start() has run
         self.customer_id: int | None = None
         self.first_name: str | None = None
+        self.language = "en"
+        self.kyc_status = ""
         self.session: str | None = None
-        self.balance_served = False  # for the call's outcome (see outcome())
+        self.resolved = False  # at least one intent finished ok (outcome "resolved")
         self.bank_error = False
         self.turn = 0  # caller turns heard so far (hear())
         self.finalised = 0  # speech-to-text finalises sent in quiet (main._finalise_in_quiet), for the logs
-        self._dob_turn = -1
-        self._checking: str | None = (
-            None  # the date at the bank right now  # the caller turn of the last bank verify: at most one per turn
-        )
+        self._dob_turn = -1  # the caller turn of the last bank verify: at most one per turn
+        self._checking: str | None = None  # the date at the bank right now
         self._mismatched: dict[str, str] = {}  # date -> its reply: a date the bank refused is never sent again
         self._heard: list[str] = []  # caller turns since the last verify, so a date split across two turns parses
         self._handoff_line: str | None = None
+        self.attempts_left: int | None = None  # unknown until the first verify
+        # pending confirmation: ("dob", iso) | ("block", card, reason) | ("dispute", [txn, ...], reason)
+        self.pending: tuple | None = None
+        self._unclear = 0  # turns in a row with neither yes nor no while something is pending
+        self.aside: str | None = None  # a line to speak before the LLM answers this turn (a cancelled item)
+        self.redact_texts: set[str] = set()  # caller turns holding date parts, heard while not verified
+        self.redact_lines: set[str] = set()  # spoken lines that carry a heard date (mismatch, dob_confirm)
+        self.faq_sources: str | None = None  # set by search_policy for the next text reply's grounding check
+        self.faq_ids: tuple[str, ...] = ()
+        self.faq_result: faq.Result | None = None  # the last search, for its span
+        self.intents: list[str] = []  # intents asked about, in order
+        self.done: list[str] = []  # result phrases for the handoff summary
+        self.last: tuple[str, str] | None = None  # (intent, result) of the last tool, for its span
+        self.failed = 0  # failed turns in a row
+        self._failed_turn = -1
+        self.offers = 0
+        self.offered: str | None = None  # the reason of the last offer of a colleague
+        self._offer_turn = -10
+        self.handoff_reason: str | None = None
+        self._spoken: list[str] = []  # line keys said since the last finish(), to judge the turn
+
+    # --- plumbing ------------------------------------------------------------------------------------------
 
     @property
     def ended(self) -> bool:
         return self.state is State.UNKNOWN
+
+    def _say(self, key: str, **fields) -> str:
+        self._spoken.append(key)
+        if key not in _PART:
+            metrics.avoided.labels(_REASON[key]).inc()
+        return LINES[key].format(**fields)
+
+    def _offer(self, reason: str) -> None:
+        self.offered, self._offer_turn = reason, self.turn
+
+    def _result(self, payload: dict) -> None:
+        if self.on_result:
+            self.on_result(payload)
+
+    def _intent(self, intent: str, result: str, phrase: str | None = None) -> None:
+        metrics.intents.labels(intent, result).inc()
+        telemetry.log(log, logging.INFO, "intent", intent=intent, result=result)
+        if not self.intents or self.intents[-1] != intent:
+            self.intents.append(intent)
+        if phrase:
+            self.done.append(phrase)
+        self.last = (intent, result)
+        self.resolved |= result == "ok"
+
+    def guardrail(self, kind: str, by: str) -> None:
+        metrics.guardrails.labels(kind, by).inc()
+        event("guardrail", kind=kind, by=by)
+        telemetry.log(log, logging.INFO, "guardrail", kind=kind, by=by)
+
+    def _confirm(self, what: str, ans: str) -> None:
+        event("confirm", what=what, answer=ans)
+        telemetry.log(log, logging.INFO, "confirm", what=what, answer=ans)
 
     async def _set(self, new: State) -> None:
         old = self.state
@@ -102,7 +277,7 @@ class Call:
         """How the call ended, for metrics and the call ended log line. The first match wins."""
         if self.state is State.HANDED_OFF:
             return "handed_off"
-        if self.balance_served:
+        if self.resolved:
             return "resolved"
         if self.bank_error:
             return "bank_down"
@@ -115,67 +290,184 @@ class Call:
     def _down(self, err: BankError) -> str:
         self.bank_error = True
         telemetry.log(log, logging.WARNING, "core bank error", op=err.op, status=err.status)
-        return _say("bank_down")
+        return self._say("bank_down")
+
+    def finish(self, line: str, failed: bool | None = None) -> str:
+        """Every line spoken in a caller turn passes here: a turn made only of failed lines (or an empty LLM
+        reply, failed=True) counts toward the repeated-failure offer of a colleague, 2 in a row; any other line
+        resets the count. Returns the line, with the offer added when it is due."""
+        keys, self._spoken = self._spoken, []
+        if failed is None:
+            if not line:
+                return line
+            failed = bool(keys) and all(k in FAILED for k in keys)
+        if not failed:
+            if self._failed_turn != self.turn:
+                self.failed = 0
+            return line
+        if self._failed_turn != self.turn:
+            self._failed_turn = self.turn
+            self.failed += 1
+        if self.failed >= 2 and self._may_offer():
+            self.offers += 1
+            self._offer("repeated_failure")
+            self.failed = 0
+            return f"{line} {self._say('offer_human')}".strip()
+        return line
+
+    def llm_reply(self, text: str, second_pass: bool = False) -> str:
+        """A text reply from the LLM, held until its stream ended: the grounding check when it is the second pass
+        after search_policy (second_pass), the full-number filter, then the failed-turn count. Returns what to speak.
+
+        Only a reply to the search's own output is checked against its sources, so a reply cut off by a barge-in
+        can't leave them to judge an unrelated, later reply (a preemptive one runs before hear())."""
+        sources = self.faq_sources if second_pass else None
+        if second_pass:
+            self.faq_sources = None
+        if not text.strip():
+            if sources is not None:
+                self._faq_done(None)
+                return self.finish(self._say("faq_unsure"))
+            return self.finish("", failed=True)
+        if sources is not None:
+            checked = faq.grounded_answer(text, sources)
+            self._faq_done(checked)
+            if checked is None:
+                return self.finish(self._say("faq_unsure"))
+            text = checked
+        if has_full_number(text):
+            self.guardrail("number_redacted", "code")
+            return self.finish(self._say("number_redacted"))
+        return self.finish(text)
+
+    def _faq_done(self, checked: str | None) -> None:
+        if checked is None:
+            self.guardrail("faq_ungrounded", "code")
+            self._intent("faq", "none", "no policy match")
+        else:
+            self._intent("faq", "ok", f"policy answered from {','.join(self.faq_ids)}")
+
+    def _may_offer(self) -> bool:
+        return self.offers < MAX_OFFERS and self.turn - self._offer_turn > 2
+
+    def _gate(self) -> str | None:
+        """The line for a tool that needs a verified caller, when the caller isn't one."""
+        if self.state is State.LOCKED:
+            self._offer("locked")
+            return self._say("still_locked")
+        if self.state is State.HANDED_OFF and self._handoff_line:
+            return self._handoff_line
+        if self.state is not State.VERIFIED or self.session is None:
+            return self._say("need_verify")
+        return None
+
+    async def _bank(self, fn, *args, ok_status=(), **kw):
+        """A session route. A 401 goes back to UNVERIFIED with the reverify line; other errors speak bank_down.
+        A status in ok_status is returned as the BankError instead."""
+        try:
+            return await fn(self.customer_id, self.session, *args, **kw)
+        except BankError as err:
+            if err.status in ok_status:
+                return err
+            if err.status == 401:
+                self.session = None
+                await self._set(State.UNVERIFIED)
+                raise _Reply(self._say("reverify")) from None
+            raise _Reply(self._down(err)) from None
+
+    # --- start and the date of birth ----------------------------------------------------------------------
 
     async def start(self, phone: str | None) -> str:
         if not phone:
             await self._set(State.UNKNOWN)
-            return _say("unknown_caller")
+            return self._say("unknown_caller")
         try:
             who = await self.bank.lookup(phone)
         except BankError as err:
             await self._set(State.UNKNOWN)
-            return _say("unknown_caller") if err.status == 404 else self._down(err)
+            return self._say("unknown_caller") if err.status == 404 else self._down(err)
         self.customer_id = who["customer_id"]
         self.first_name = who["first_name"]
+        self.language = who.get("language") or "en"
+        self.kyc_status = who.get("kyc_status") or ""
         if who["status"] == "active":
             await self._set(State.UNVERIFIED)
-            return _say("greeting", first_name=self.first_name)
-        await self._set(State.LOCKED)
-        return _say("greeting_locked", first_name=self.first_name)
+            line = self._say("greeting", first_name=self.first_name)
+        else:
+            await self._set(State.LOCKED)
+            self._offer("locked")
+            line = self._say("greeting_locked", first_name=self.first_name)
+        self._spoken = []  # the greeting is not a caller turn: it never counts for or against a failed turn
+        return line
 
     async def hear(self, text: str) -> str | None:
-        """A caller's final transcript. While UNVERIFIED a spoken date is checked here, in code, with no LLM.
+        """A caller's final transcript, before the LLM: the date path while UNVERIFIED, then a pending yes or no.
 
-        Returns the line to speak ("" for nothing), or None when there is no date and the LLM should answer.
+        Returns the line to speak ("" for nothing), or None when the LLM should answer.
         """
         self.turn += 1
-        if self.state is not State.UNVERIFIED:
-            return None
+        self.aside = None
+        self.faq_sources = None  # a search answered (or abandoned) in an earlier turn
+        if self.offered and self.turn == self._offer_turn + 1 and answer(text) == "no":
+            self.failed = 0  # a declined offer resets the failure count; the LLM still answers
+        if self.state is State.UNVERIFIED:
+            line = await self._hear_date(text)
+            if line is not None:
+                return line
+        if self.pending is not None:
+            return await self._hear_answer(text)
+        return None
+
+    async def _hear_date(self, text: str) -> str | None:
         self._heard = [*self._heard[-1:], text]
         dob, parts = dates.parse(text)
         joined = False
         if dob is None and len(self._heard) == 2:  # "first of January" ... "two thousand"
             dob, both = dates.parse(" ".join(self._heard))
             parts, joined = parts or both, dob is not None
+        if parts or dob:
+            self.redact_texts.add(text)
         # which parts of a date were heard, never the words: enough to see why a turn went to the LLM
         telemetry.log(
             log, logging.INFO, "date heard", parts=",".join(sorted(parts)), complete=dob is not None, joined=joined
         )
         if dob is not None:
+            if self.pending and self.pending[0] == "dob":
+                if dob == self.pending[1]:  # the same date said again reads as a yes
+                    return await self._hear_answer("yes")
+                self.pending, self._unclear = None, 0  # a different date replaces the pending one, no attempt
             return await self.verify_dob(dob)
         if not parts:
             return None
-        return _say("dob_year" if parts == {"day", "month"} else "dob_partial")
+        return self._say("dob_year" if parts == {"day", "month"} else "dob_partial")
 
-    async def verify_dob(self, date_of_birth: str) -> str:
+    async def verify_dob(self, date_of_birth: str, confirmed: bool = False) -> str:
         if self.state is State.LOCKED:
-            return _say("still_locked")
+            self._offer("locked")
+            return self._say("still_locked")
         if self.state is State.HANDED_OFF and self._handoff_line:
             return self._handoff_line
         if self.state is not State.UNVERIFIED:  # every tool is declared in every state; the gate is here
-            return _say("verified" if self.state is State.VERIFIED else "need_verify", first_name=self.first_name)
+            return self._say("verified" if self.state is State.VERIFIED else "need_verify", first_name=self.first_name)
         dob = _parse_dob(date_of_birth)
         if dob is None:
             metrics.auth_attempts.labels("invalid").inc()
             telemetry.log(log, logging.INFO, "verify", outcome="invalid", customer_id=self.customer_id)
-            return _say("dob_unclear")
+            return self._say("dob_unclear")
         if dob in self._mismatched:  # the same date again (or one utterance split in two): no second attempt
             telemetry.log(log, logging.INFO, "verify", outcome="repeat", customer_id=self.customer_id)
+            self._spoken.append("mismatch")
             return self._mismatched[dob]
         if self._dob_turn == self.turn or dob == self._checking:  # same turn, or this date is at the bank now
             telemetry.log(log, logging.INFO, "verify", outcome="same_turn", customer_id=self.customer_id)
             return ""
+        if not confirmed and self.attempts_left is not None and self.attempts_left <= CONFIRM_FROM_LEFT:
+            # this date could cost the last attempts: read it back and send it only on a yes (M8)
+            self.pending, self._unclear = ("dob", dob), 0
+            self._heard = []  # the next turn's "no" must not join this date and read as the same date again
+            line = self._say("dob_confirm", heard_date=heard_date_words(dob))
+            self.redact_lines.add(line)
+            return line
         self._dob_turn, self._checking = self.turn, dob  # before the await: a concurrent call sees them
         self._heard = []
         try:
@@ -184,6 +476,8 @@ class Call:
             return self._down(err)
         finally:
             self._checking = None
+        left = r["attempts_left"]
+        self.attempts_left = left
         if r["verified"]:
             outcome, line = "ok", "verified"
             self.session = r.get("session")
@@ -191,46 +485,383 @@ class Call:
         elif r["locked"]:
             outcome, line = "locked", "locked"
             await self._set(State.LOCKED)
+            self._offer("locked")
         else:
             outcome, line = "mismatch", "mismatch"
         metrics.auth_attempts.labels(outcome).inc()
-        left = r["attempts_left"]
         telemetry.log(log, logging.INFO, "verify", outcome=outcome, attempts_left=left, customer_id=self.customer_id)
-        reply = _say(line, first_name=self.first_name, attempts=attempts_phrase(left))
+        reply = self._say(
+            line, first_name=self.first_name, attempts=attempts_phrase(left), heard_date=heard_date_words(dob)
+        )
+        if outcome == "ok":
+            self._result({"kind": "verified"})
+            if self.kyc_status == "expired":
+                reply = f"{reply} {self._say('kyc_due')}"
         if outcome == "mismatch":
             self._mismatched[dob] = reply
+            self.redact_lines.add(reply)
         return reply
 
-    async def balance(self) -> str:
-        if self.state is State.LOCKED:
-            return _say("still_locked")
-        if self.state is State.HANDED_OFF and self._handoff_line:
-            return self._handoff_line
-        if self.state is not State.VERIFIED or self.session is None:
-            return _say("need_verify")
+    # --- pending confirmations -----------------------------------------------------------------------------
+
+    async def _hear_answer(self, text: str) -> str | None:
+        what = self.pending[0]
+        ans = answer(text)
+        if ans is None:
+            self._confirm(what, "unclear")
+            if self._unclear == 0:
+                self._unclear = 1
+                return self._say("confirm_again")
+            self.aside = self._cancel()  # the second unclear turn: cancelled, and the LLM answers the turn
+            return None
+        self._confirm(what, ans)
+        if ans == "no":
+            return self._cancel()
+        pending, self.pending, self._unclear = self.pending, None, 0
         try:
-            accounts = await self.bank.accounts(self.customer_id, self.session)
-        except BankError as err:
-            if err.status != 401:
-                return self._down(err)
-            self.session = None
-            await self._set(State.UNVERIFIED)
-            return _say("reverify")
+            if what == "dob":
+                return await self.verify_dob(pending[1], confirmed=True)
+            if what == "block":
+                return await self._block(pending[1], pending[2])
+            return await self._dispute(pending[1], pending[2])
+        except _Reply as r:
+            self._intent("card_block" if what == "block" else "dispute", "error")
+            return r.line
+
+    def _cancel(self) -> str:
+        pending, self.pending, self._unclear = self.pending, None, 0
+        what = pending[0]
+        if what == "dob":
+            metrics.auth_attempts.labels("readback_no").inc()
+            return self._say("dob_retry")
+        if what == "block":
+            self._intent("card_block", "cancelled", "card block declined")
+            return self._say("card_kept")
+        self._intent("dispute", "cancelled", "dispute declined")
+        return self._say("dispute_cancelled")
+
+    def pending_text(self) -> str:
+        if self.pending is None:
+            return "nothing"
+        what = self.pending[0]
+        if what == "dob":
+            return "date of birth read-back awaiting confirmation"
+        if what == "block":
+            return f"block of card ending {self.pending[1]['last4']} awaiting confirmation"
+        items = ", ".join(f"{t['merchant']} {_money(t['amount'])}" for t in self.pending[1])
+        return f"dispute on {items} awaiting confirmation"
+
+    # --- intents -------------------------------------------------------------------------------------------
+
+    async def balance(self) -> str:
+        if (line := self._gate()) is not None:
+            return line
+        try:
+            accounts = await self._bank(self.bank.accounts)
+        except _Reply as r:
+            self._intent("balance", "error")
+            return r.line
         line = balance_line(accounts)
+        self._spoken.append("balance_one")
         metrics.avoided.labels("balance").inc()
-        self.balance_served = True
+        self._intent("balance", "ok", "balance read")
         return line
 
-    async def request_human(self) -> str:
+    async def transactions(self, source: str = "account") -> str:
+        if (line := self._gate()) is not None:
+            return line
+        today = _today()
+        try:
+            if source == "credit_card":
+                cards = [c for c in await self._bank(self.bank.cards) if c["kind"] == "credit"]
+                cards = [c for c in cards if c["status"] != "expired"]
+                if not cards:
+                    self._intent("transactions", "none")
+                    return self._say("tx_no_card")
+                card = min(cards, key=lambda c: c["id"])
+                rows = await self._bank(self.bank.transactions, card_id=card["id"])
+                intro = ("tx_intro_card", {"last4": digits_in_words(card["last4"])})
+            else:
+                account = min(await self._bank(self.bank.accounts), key=lambda a: a["id"])
+                rows = await self._bank(self.bank.transactions, account_id=account["id"])
+                kind = ("joint " if account.get("joint") else "") + account["kind"]
+                intro = ("tx_intro", {"kind": kind, "last4": digits_in_words(account["account_last4"])})
+        except _Reply as r:
+            self._intent("transactions", "error")
+            return r.line
+        rows = rows[:5]
+        if not rows:
+            self._intent("transactions", "none")
+            return self._say("tx_none")
+        parts = [self._say(intro[0], count=number_words(len(rows)), **intro[1])]
+        for t in rows:
+            day = tx_day(_ist_date(t["posted_at"]), today)
+            parts.append(
+                self._say(
+                    "tx_item",
+                    day=day[:1].upper() + day[1:],
+                    merchant=merchant_name(t["description"]),
+                    amount=rupees_in_words(abs(t["amount"])),
+                    direction="paid" if t["amount"] < 0 else "received",
+                )
+            )
+        self._intent("transactions", "ok", "recent transactions read")
+        return " ".join(parts)
+
+    async def block_card(self, card: str = "any", last4: str | None = None, reason: str = "lost") -> str:
+        """Sets the pending block and asks for a yes; never calls the bank's block route."""
+        if (line := self._gate()) is not None:
+            return line
+        try:
+            cards = await self._bank(self.bank.cards)
+        except _Reply as r:
+            self._intent("card_block", "error")
+            return r.line
+        last4 = re.sub(r"\D", "", last4 or "")[-4:]
+        match = [c for c in cards if not last4 or c["last4"] == last4]
+        match = [c for c in match if card not in ("debit", "credit") or c["kind"] == card]
+        active = [c for c in match if c["status"] == "active"]
+        if not active:
+            blocked = [c for c in match if c["status"] == "blocked"]
+            if blocked:
+                c = max(blocked, key=lambda c: str(c.get("blocked_at") or ""))
+                self._intent("card_block", "ok", f"card ending {c['last4']} already blocked")
+                return self._already_blocked(c["kind"], c["last4"], c.get("blocked_at"))
+            self._intent("card_block", "none")
+            return self._say("card_none")
+        if len(active) > 1:
+            listed = [f"a {c['kind']} card ending {digits_in_words(c['last4'])}" for c in active]
+            cards_list = ", ".join(listed[:-1]) + f" and {listed[-1]}"
+            return self._say("card_which", cards_list=cards_list)
+        c = active[0]
+        self.pending, self._unclear = ("block", c, reason if reason in _BLOCK_REASONS else "lost"), 0
+        return self._say("card_confirm", kind=c["kind"], last4=digits_in_words(c["last4"]))
+
+    def _already_blocked(self, kind: str, last4: str, blocked_at) -> str:
+        when = date_words(_ist_date(blocked_at), _today()) if blocked_at else "earlier"
+        return self._say("card_already_blocked", kind=kind, last4=digits_in_words(last4), date=when)
+
+    async def _block(self, card: dict, reason: str) -> str:
+        r = await self._bank(self.bank.block, card["id"], reason, ok_status=(409,))
+        words = digits_in_words(card["last4"])
+        if isinstance(r, BankError):
+            self._intent("card_block", "error")
+            return self._say("card_expired", kind=card["kind"], last4=words)
+        self._result({"kind": "card_blocked", "card": card["kind"], "last4": card["last4"]})
+        if r.get("already_blocked"):
+            self._intent("card_block", "ok", f"card ending {card['last4']} already blocked")
+            return self._already_blocked(card["kind"], card["last4"], r.get("blocked_at"))
+        self._intent("card_block", "ok", f"card ending {card['last4']} blocked")
+        fee = "card_replacement_fee" if reason in ("lost", "stolen") else "card_replacement_free"
+        return f"{self._say('card_blocked', kind=card['kind'], last4=words)} {self._say(fee)}"
+
+    async def _debits(self) -> list[dict]:
+        """The last 50 debits of every account and credit card the customer holds, each with its merchant."""
+        rows: dict[int, dict] = {}
+        for a in await self._bank(self.bank.accounts):
+            for t in await self._bank(self.bank.transactions, account_id=a["id"]):
+                rows[t["id"]] = t
+        for c in await self._bank(self.bank.cards):
+            if c["kind"] == "credit":
+                for t in await self._bank(self.bank.transactions, card_id=c["id"]):
+                    rows[t["id"]] = t
+        return [
+            {**t, "merchant": merchant_name(t["description"]), "at": dt.datetime.fromisoformat(str(t["posted_at"]))}
+            for t in rows.values()
+            if t["amount"] < 0
+        ]
+
+    async def raise_dispute(self, merchant: str = "", reason: str = "other") -> str:
+        """Finds the spend(s), sets the pending dispute and asks for a yes; never calls the tickets route."""
+        if (line := self._gate()) is not None:
+            return line
+        try:
+            rows = await self._debits()
+        except _Reply as r:
+            self._intent("dispute", "error")
+            return r.line
+        found = candidates(rows, merchant[:40], reason)
+        if not found:
+            self._intent("dispute", "none")
+            return self._say("dispute_none")
+        self.pending, self._unclear = ("dispute", found, reason), 0
+        if len(found) == 1:
+            t = found[0]
+            return self._say(
+                "dispute_confirm",
+                merchant=t["merchant"],
+                amount=rupees_in_words(abs(t["amount"])),
+                day=date_words(_ist_date(t["posted_at"]), _today()),
+            )
+        items = "; ".join(f"{t['merchant']}, {rupees_in_words(abs(t['amount']))}" for t in found)
+        return self._say("dispute_confirm_many", count=number_words(len(found)), items=items)
+
+    async def _dispute(self, found: list[dict], reason: str) -> str:
+        new, existing = [], []
+        for t in found:
+            day = _ist_date(t["posted_at"]).isoformat()
+            summary = f"{reason}: {t['merchant']} {abs(t['amount']):.2f} on {day}"
+            r = await self._bank(self.bank.dispute, t["id"], summary)
+            (existing if r.get("duplicate") else new).append(r["ticket_no"])
+            self._result({"kind": "ticket", "purpose": "dispute", "ticket_no": r["ticket_no"]})
+            self.done.append(f"dispute {r['ticket_no']} raised on {t['merchant']} {_money(t['amount'])}")
+        self._intent("dispute", "ok")
+        parts = []
+        if len(new) == 1:
+            parts.append(self._say("dispute_raised", ref=digits_in_words(new[0][-4:])))
+        elif new:
+            parts.append(self._say("dispute_raised_many", count=number_words(len(new)), refs=refs_words(new)))
+        for ticket_no in existing:
+            parts.append(self._say("dispute_exists", ref=digits_in_words(ticket_no[-4:])))
+        if reason == "unrecognised":
+            parts.append(self._say("dispute_offer_block"))
+        return " ".join(parts)
+
+    async def due_dates(self, which: str = "all") -> str:
+        if (line := self._gate()) is not None:
+            return line
+        today = _today()
+        parts = []
+        try:
+            if which in ("credit_card", "all"):
+                for c in await self._bank(self.bank.cards):
+                    if c["kind"] != "credit" or c["status"] == "expired" or not c.get("due_date"):
+                        continue
+                    due = _ist_date(c["due_date"])
+                    parts.append(
+                        self._say(
+                            "card_due_past" if due < today else "card_due",
+                            last4=digits_in_words(c["last4"]),
+                            outstanding=rupees_in_words(c["outstanding"] or 0),
+                            min_due=rupees_in_words(c["min_due"] or 0),
+                            date=date_words(due, today),
+                            relative=relative_day(due, today),
+                        )
+                    )
+            if which in ("loan", "all"):
+                for loan in await self._bank(self.bank.loans):
+                    if loan["status"] != "active" or not loan.get("next_due_on"):
+                        continue
+                    due = _ist_date(loan["next_due_on"])
+                    parts.append(
+                        self._say(
+                            "loan_due_past" if due < today else "loan_due",
+                            kind=loan["kind"],
+                            emi=rupees_in_words(loan["emi"]),
+                            date=date_words(due, today),
+                            relative=relative_day(due, today),
+                        )
+                    )
+                    n = loan.get("overdue_emis") or 0
+                    if n == 1:
+                        parts.append(self._say("loan_overdue_one"))
+                    elif n > 1:
+                        parts.append(self._say("loan_overdue", count=number_words(n).capitalize()))
+        except _Reply as r:
+            self._intent("due_dates", "error")
+            return r.line
+        if not parts:
+            self._intent("due_dates", "none")
+            return self._say("due_none")
+        self._intent("due_dates", "ok", "due dates read")
+        return " ".join(parts)
+
+    def search_policy(self, query: str) -> tuple[str | None, str | None]:
+        """(line to speak, text for the LLM). A hit returns the sources for a second LLM pass; a miss speaks
+        faq_none and returns no text, so there is no second pass."""
+        r = self.faq_result = faq.search(query or "")
+        telemetry.log(
+            log, logging.INFO, "faq", source=",".join(r.ids), score=f"{r.score:.2f}", hit="true" if r.hit else "false"
+        )
+        if not r.hit:
+            self._intent("faq", "none", "no policy match")
+            return self._say("faq_none"), None
+        self.faq_sources, self.faq_ids = r.sources_text, r.ids
+        self._result({"kind": "source", "source": r.ids[0], "title": r.title})
+        self.last = ("faq", "pending")
+        return None, r.prompt
+
+    def decline(self, kind: str) -> str:
+        kind = kind if kind in _DECLINES else "off_topic"
+        self.guardrail(kind, "llm")
+        return self._say(f"decline_{kind}")
+
+    def screen(self, text: str) -> str | None:
+        """Code-first checks after hear() (3.11): injection and money movement, then a frustration cue.
+        Returns the line to speak instead of an LLM reply, or None."""
+        kind = guard(text)
+        if kind is not None:
+            self.guardrail(kind, "code")
+            return self._say("decline_injection" if kind == "injection" else "decline_unsupported")
+        if FRUSTRATION.search(text) and self.state is not State.HANDED_OFF and self._may_offer():
+            self.offers += 1
+            self._offer("frustration")
+            return self._say("offer_human")
+        return None
+
+    def summary(self, reason: str) -> str:
+        identity = {State.VERIFIED: "verified", State.LOCKED: "locked"}.get(self.state, "not verified")
+        text = (
+            f"Handoff reason: {reason}. Identity: {identity}. Language: {self.language}. "
+            f"Asked about: {', '.join(self.intents) or 'nothing yet'}. "
+            f"Done on this call: {'; '.join(self.done) or 'nothing'}. Still open: {self.pending_text()}. "
+            f"Failed turns: {self.failed}."
+        )
+        # never 5 or more digits in a row outside a ticket number (no date of birth, phone or account number)
+        text = re.sub(r"(?<![-\d])\d{5,}", lambda m: "#" * len(m.group()), text)
+        return text[:2000]
+
+    async def request_human(self, reason: str = "caller_request") -> str:
         if self.state is State.HANDED_OFF and self._handoff_line:
             return self._handoff_line  # asked again: the same reference, no second ticket
         if self.state not in (State.UNVERIFIED, State.VERIFIED, State.LOCKED):
-            return _say("bank_down")
-        summary = f"Caller asked for a human. State: {self.state}. Topic: balance enquiry."
+            return self._say("bank_down")
+        if self.offered and self.turn == self._offer_turn + 1:
+            why = self.offered
+        else:
+            why = "frustration" if reason == "frustration" else "request"
         try:
-            ticket = await self.bank.handoff(self.customer_id, summary)
+            ticket = await self.bank.handoff(self.customer_id, self.summary(why))
         except BankError as err:
+            self._intent("handoff", "error")
             return self._down(err)
+        self.handoff_reason = why
+        metrics.handoffs.labels(why).inc()
+        event("handoff", reason=why)
+        telemetry.log(log, logging.INFO, "handoff", reason=why)
+        self._intent("handoff", "ok")
+        self.pending = None
         await self._set(State.HANDED_OFF)
-        self._handoff_line = _say("handoff", ref_last4=digits_in_words(ticket["ticket_no"][-4:]))
+        self._result({"kind": "ticket", "purpose": "handoff", "ticket_no": ticket["ticket_no"]})
+        self._handoff_line = self._say("handoff", ref_last4=digits_in_words(ticket["ticket_no"][-4:]))
         return self._handoff_line
+
+
+_BLOCK_REASONS = ("lost", "stolen", "damaged", "suspicious")
+_DECLINES = ("advice", "off_topic", "unsupported", "injection")
+
+
+def candidates(rows: list[dict], merchant: str, reason: str) -> list[dict]:
+    """The spend(s) a dispute is about (3.5). rows are debits with "merchant" and "at" (a datetime)."""
+    want = _norm(merchant)
+    match = [t for t in rows if want in _norm(t["merchant"])] if want else rows
+    newest = sorted(match, key=lambda t: (t["at"], t["id"]), reverse=True)
+    if reason == "duplicate":
+        pairs = [
+            b
+            for a in match
+            for b in match
+            if b["id"] > a["id"]
+            and _norm(a["merchant"]) == _norm(b["merchant"])
+            and a["amount"] == b["amount"]
+            and abs(b["at"] - a["at"]) <= dt.timedelta(hours=24)
+        ]
+        if pairs:
+            return [max(pairs, key=lambda t: t["id"])]
+    if reason == "unrecognised":
+        # the flagged spends, at most 3, newest first; with a merchant, the flagged ones among its spends (on a
+        # real call the model names the merchant it just heard in the recent-transactions line)
+        flagged = [t for t in newest if t.get("suspicious")][:3]
+        if flagged or not want:
+            return flagged
+    return newest[:1] if want else []

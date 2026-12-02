@@ -13,6 +13,8 @@ One page per alert. Each has the same headings: What it means, First look, Likel
 | Host disk low | [host-disk.md](host-disk.md) | `/d/vba-infra` |
 | LiveKit down | [livekit-down.md](livekit-down.md) | `/d/vba-livekit` |
 | Certificate expires soon | [cert-expiry.md](cert-expiry.md) | `/d/vba-infra` |
+| Injection attempts spike | [injection-spike.md](injection-spike.md) | `/d/vba-calls` |
+| Demo call cap reached | [demo-cap.md](demo-cap.md) | `/d/vba-calls` |
 
 ## Debugging path
 

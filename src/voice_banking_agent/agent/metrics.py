@@ -35,6 +35,32 @@ turns = Counter("voice_turns", "Agent turns", ["source"])
 auth_attempts = Counter("voice_auth_attempts", "Verify outcomes", ["result"])
 avoided = Counter("llm_calls_avoided", "Template line instead of LLM", ["reason"])
 tool_seconds = Histogram("voice_tool_seconds", "Core-bank time per tool", ["tool"], buckets=T)
+BANK_OPS = ("lookup", "verify", "accounts", "handoff", "read", "write")
+
+# banking intents: only these pairs are valid (and created at zero)
+INTENT_RESULTS = {
+    "balance": ("ok", "error"),
+    "transactions": ("ok", "none", "error"),
+    "card_block": ("ok", "none", "cancelled", "error"),
+    "dispute": ("ok", "none", "cancelled", "error"),
+    "due_dates": ("ok", "none", "error"),
+    "faq": ("ok", "none"),
+    "handoff": ("ok", "error"),
+}
+GUARDRAILS = {
+    "injection": ("code", "llm"),
+    "unsupported": ("code", "llm"),
+    "advice": ("llm",),
+    "off_topic": ("llm",),
+    "number_redacted": ("code",),
+    "faq_ungrounded": ("code",),
+}
+HANDOFF_REASONS = ("request", "frustration", "repeated_failure", "locked")
+AVOIDED_REASONS = ("greeting", "auth", "balance", "handoff", "error", "intent", "guardrail", "other")
+AUTH_RESULTS = ("ok", "mismatch", "locked", "invalid", "readback_no")
+intents = Counter("voice_intents", "Banking intents by result", ["intent", "result"])
+guardrails = Counter("voice_guardrail_events", "Guardrail events", ["kind", "by"])
+handoffs = Counter("voice_handoffs", "Handoffs to a colleague", ["reason"])
 
 calls_started = Counter("voice_calls_started", "Calls the agent joined")
 calls = Counter("voice_calls", "Finished calls", ["outcome"])
@@ -89,12 +115,20 @@ def _zero_init() -> None:
         for name, hist in turn.items():
             if name != "llm_ttft" or source == "llm":
                 hist.labels(source)
-    for result in ("ok", "mismatch", "locked", "invalid"):
+    for result in AUTH_RESULTS:
         auth_attempts.labels(result)
-    for reason in ("greeting", "auth", "balance", "handoff", "error"):
+    for reason in AVOIDED_REASONS:
         avoided.labels(reason)
-    for tool in ("lookup", "verify", "accounts", "handoff"):
+    for tool in BANK_OPS:
         tool_seconds.labels(tool)
+    for intent, results in INTENT_RESULTS.items():
+        for result in results:
+            intents.labels(intent, result)
+    for kind, bys in GUARDRAILS.items():
+        for by in bys:
+            guardrails.labels(kind, by)
+    for reason in HANDOFF_REASONS:
+        handoffs.labels(reason)
     for outcome in OUTCOMES:
         calls.labels(outcome)
         call_duration.labels(outcome)

@@ -1,8 +1,11 @@
 """End-to-end voice test: a real call to the running stack, as Aarav, by voice.
 
 Opt in: E2E=1 and DEEPGRAM_API_KEY set, with `make up` running and the bank seeded (Aarav not locked).
-`make e2e` runs it. It joins the call like the browser does, hears Vaani through speech to text, answers
-with synthesised speech, and checks the spoken balance against the core bank. It only ever says the
+`make e2e` runs it. It joins the call like the browser does, answers with synthesised speech, and checks the
+balance Vaani spoke against the core bank. What Vaani said is read from her own transcript (the lk.transcription
+text stream the call page shows), not from this test's speech to text: that misheard words ("one mac" for
+"one lakh") and failed about 2 runs in 15 where the agent was right. The test's speech to text still has to hear
+the call's audio, so a call with no sound fails. It only ever says the
 correct date of birth, so it never uses up Aarav's attempts.
 """
 
@@ -79,12 +82,19 @@ async def wait_for(transcript: list[str], phrase: str, timeout: float) -> None:
         await asyncio.sleep(0.2)
 
 
-async def call_and_listen(expected_rupees: str) -> list[str]:
+async def call_and_listen(
+    expected: str,
+    phone: str = AARAV,
+    dob_words: str = "the twelfth of April, nineteen ninety",
+    question: str = "What's my balance?",
+):
     from livekit import rtc
 
-    transcript: list[str] = []
+    transcript: list[str] = []  # Vaani's own words, one entry per segment, updated in place
+    segments: dict[str, int] = {}
+    heard: list[str] = []  # this test's speech to text of the call audio
     async with aiohttp.ClientSession() as http:
-        async with http.post(f"{WEB}/token", json={"phone": AARAV}) as r:
+        async with http.post(f"{WEB}/token", json={"phone": phone}) as r:
             r.raise_for_status()
             join = await r.json()
 
@@ -116,7 +126,23 @@ async def call_and_listen(expected_rupees: str) -> list[str]:
                 if data.get("type") == "Results" and data.get("is_final"):
                     text = data["channel"]["alternatives"][0]["transcript"]
                     if text:
-                        transcript.append(text)
+                        heard.append(text)
+
+        async def read_segment(reader, sender: str) -> None:
+            # the agent publishes the caller's words under the caller's identity; both carry lk.transcribed_track_id
+            if sender == room.local_participant.identity:
+                return
+            attrs = reader.info.attributes or {}
+            key = attrs.get("lk.segment_id") or reader.info.stream_id
+            if key not in segments:
+                segments[key] = len(transcript)
+                transcript.append("")
+            async for chunk in reader:
+                transcript[segments[key]] += chunk
+
+        room.register_text_stream_handler(
+            "lk.transcription", lambda reader, who: tasks.append(asyncio.create_task(read_segment(reader, who)))
+        )
 
         @room.on("track_subscribed")
         def _on_track(track, _pub, _participant) -> None:
@@ -132,10 +158,10 @@ async def call_and_listen(expected_rupees: str) -> list[str]:
         )
         try:
             await wait_for(transcript, "date of birth", 20)
-            await say(source, await synthesise(http, "My date of birth is the twelfth of April, nineteen ninety."))
+            await say(source, await synthesise(http, f"My date of birth is {dob_words}."))
             await wait_for(transcript, "help you today", 20)
-            await say(source, await synthesise(http, "What's my balance?"))
-            await wait_for(transcript, expected_rupees, 30)
+            await say(source, await synthesise(http, question))
+            await wait_for(transcript, expected, 30)
             await asyncio.sleep(3)  # catch anything spoken after the balance line
         except TimeoutError:
             pass  # the assertions below report what was heard
@@ -146,20 +172,40 @@ async def call_and_listen(expected_rupees: str) -> list[str]:
             await stt.close()
             for t in tasks:
                 t.cancel()
-    return transcript
+    return transcript, heard
 
 
 def test_balance_call_by_voice():
     expected, who, ver = expected_balance()
     expected_rupees = re.match(r".*?\brupees?\b", expected).group(0)
-    transcript = asyncio.run(call_and_listen(expected_rupees))
+    transcript, audio = asyncio.run(call_and_listen(expected_rupees))
     heard = normalise(" ".join(transcript))
     report = (
-        f"\ntranscript: {' | '.join(transcript)}\nexpected: {expected}\n"
-        f"lookup status: {who.get('status')}\nattempts_left: {ver.get('attempts_left')}"
+        f"\nVaani said: {' | '.join(transcript)}\nthe call audio, by speech to text: {' | '.join(audio)}\n"
+        f"expected: {expected}\nlookup status: {who.get('status')}\nattempts_left: {ver.get('attempts_left')}"
     )
     print(report)
     assert normalise(expected_rupees) in heard, report
+    assert "rupees" in normalise(" ".join(audio)), report  # the balance was spoken aloud, not only sent as text
+    assert "my date of birth is" not in heard, report  # the caller's own words never count as Vaani's
     # each tool turn is exactly one utterance: the template, said once, with nothing from the LLM around it
     assert heard.count(normalise("help you today")) == 1, report
     assert heard.count(normalise(expected_rupees)) == 1, report
+
+
+def test_hindi_caller_due_date_by_voice():
+    """S2: Meera's profile language is Hindi, so after she is verified speech to text switches to the multilingual
+    model. Her next question, in English, must still be understood and answered from the template. Read-only."""
+    transcript, audio = asyncio.run(
+        call_and_listen(
+            "three days",
+            phone="+915000000004",
+            dob_words="the fifteenth of November, nineteen seventy nine",
+            question="When is my home loan EMI due?",
+        )
+    )
+    heard = normalise(" ".join(transcript))
+    report = f"\nVaani said: {' | '.join(transcript)}\nthe call audio: {' | '.join(audio)}"
+    print(report)
+    assert "help you today" in heard, report
+    assert "loan emi of" in heard and "thats in three days" in heard, report

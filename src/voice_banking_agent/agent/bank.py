@@ -15,6 +15,10 @@ log = logging.getLogger("voice_banking_agent.agent.bank")
 _tracer = trace.get_tracer("voice_banking_agent.agent")
 
 
+# the span keeps the exact op; the metric label is capped to a few values
+_METRIC_OP = {"transactions": "read", "cards": "read", "loans": "read", "block": "write", "dispute": "write"}
+
+
 class BankError(Exception):
     def __init__(self, status: int | None, op: str):
         super().__init__(f"core bank {op} failed, status {status}")
@@ -54,9 +58,7 @@ class Bank:
             except httpx.HTTPError:
                 pass
             seconds = time.perf_counter() - start
-            metrics.tool_seconds.labels(metrics.capped(op, ("lookup", "verify", "accounts", "handoff"))).observe(
-                seconds
-            )
+            metrics.tool_seconds.labels(metrics.capped(_METRIC_OP.get(op, op), metrics.BANK_OPS)).observe(seconds)
             telemetry.log(
                 log,
                 logging.INFO if status is not None and status < 400 else logging.WARNING,
@@ -83,6 +85,39 @@ class Bank:
             "accounts", "GET", f"/v1/customers/{customer_id}/accounts", headers={"x-customer-session": session}
         )
         return [{**a, "balance": Decimal(str(a["balance"]))} for a in rows]
+
+    async def _get(self, op: str, path: str, session: str):
+        return await self._request(op, "GET", path, headers={"x-customer-session": session})
+
+    async def transactions(self, customer_id: int, session: str, *, account_id=None, card_id=None) -> list[dict]:
+        """The last 50 rows of an account or a card, newest first; amount < 0 is money out."""
+        where = f"accounts/{account_id}" if account_id is not None else f"cards/{card_id}"
+        rows = await self._get("transactions", f"/v1/customers/{customer_id}/{where}/transactions?limit=50", session)
+        return [{**t, "amount": Decimal(str(t["amount"]))} for t in rows]
+
+    async def cards(self, customer_id: int, session: str) -> list[dict]:
+        return await self._get("cards", f"/v1/customers/{customer_id}/cards", session)
+
+    async def loans(self, customer_id: int, session: str) -> list[dict]:
+        return await self._get("loans", f"/v1/customers/{customer_id}/loans", session)
+
+    async def block(self, customer_id: int, session: str, card_id: int, reason: str) -> dict:
+        return await self._request(
+            "block",
+            "POST",
+            f"/v1/customers/{customer_id}/cards/{card_id}/block",
+            json={"reason": reason},
+            headers={"x-customer-session": session},
+        )
+
+    async def dispute(self, customer_id: int, session: str, transaction_id: int, summary: str) -> dict:
+        return await self._request(
+            "dispute",
+            "POST",
+            f"/v1/customers/{customer_id}/tickets",
+            json={"kind": "dispute", "summary": summary, "transaction_id": transaction_id},
+            headers={"x-customer-session": session},
+        )
 
     async def handoff(self, customer_id: int, summary: str) -> dict:
         return await self._request(

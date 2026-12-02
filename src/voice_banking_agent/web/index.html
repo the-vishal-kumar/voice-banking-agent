@@ -3,17 +3,61 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Call Gyaan Bank</title>
+<title>Gyaan Bank phone banking</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/call.css">
 </head>
 <body>
-<main>
-  <h1>Call Gyaan Bank</h1>
-  <p>Pick a demo caller and talk to Vaani, the bank's phone banking voice.</p>
-  <label for="caller">Demo caller</label>
-  <select id="caller" aria-label="Demo caller"></select>
-  <button id="call" type="button" aria-label="Call Gyaan Bank">Call Gyaan Bank</button>
-  <p id="status" aria-live="polite"></p>
+<header class="top">
+  <div class="wrap brand">
+    <img src="/static/logo.svg" alt="" width="48" height="48">
+    <div>
+      <h1>Gyaan Bank</h1>
+      <p class="sub">Phone banking</p>
+    </div>
+  </div>
+</header>
+<main class="wrap layout">
+  <section class="panel area-card" aria-labelledby="card-h">
+    <h2 id="card-h">Call Vaani</h2>
+    <p class="lead">Pick a demo caller, then talk to Vaani, the bank's phone banking voice.</p>
+    <label for="caller">Demo caller</label>
+    <select id="caller"></select>
+    <dl class="facts">
+      <div><dt>Phone</dt><dd id="f-phone"></dd></div>
+      <div><dt>Scenario</dt><dd id="f-scenario"></dd></div>
+      <div><dt>Language</dt><dd id="f-language"></dd></div>
+    </dl>
+    <p class="hint">Date of birth: in the README</p>
+    <div id="code-field" class="field" hidden>
+      <label for="code">Access code</label>
+      <input id="code" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
+    </div>
+    <div class="dial">
+      <button id="call" type="button" aria-label="Call Gyaan Bank">
+        <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg>
+        <span id="call-text">Call Gyaan Bank</span>
+      </button>
+    </div>
+    <div class="statusrow">
+      <p id="status" aria-live="polite">Ready to call</p>
+      <p id="timer" role="timer">00:00</p>
+    </div>
+    <p id="alert" role="alert"></p>
+  </section>
+
+  <section class="panel area-transcript" aria-labelledby="transcript-h">
+    <h2 id="transcript-h">Conversation</h2>
+    <div class="logwrap">
+      <p id="transcript-empty" class="empty">The conversation will appear here once the call starts.</p>
+      <div id="transcript" role="log" aria-live="polite" aria-label="Conversation" tabindex="0"></div>
+    </div>
+  </section>
+
+  <section class="panel area-results" aria-labelledby="results-h">
+    <h2 id="results-h">Call summary</h2>
+    <div id="results" role="region" aria-label="Call summary" aria-live="polite" tabindex="0"><p class="empty">Verification, card, ticket and source details show up here during the call.</p></div>
+  </section>
 </main>
 <!-- livekit-client 2.26.0, vendored from the npm registry tarball (integrity checked); served same-origin -->
 <script src="/static/livekit-client.umd.js" integrity="sha384-nh12tltE8JfMcgsaCJfdz7FHkWg3MYfG0JlCUbMkurcvZse5n9D8rLWyYAoej2fY"></script>

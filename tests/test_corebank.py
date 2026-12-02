@@ -108,6 +108,35 @@ def test_dispute_ticket_and_duplicate(api):
     assert api.post(f"/v1/customers/{cid}/tickets", json=stranger, headers=headers).status_code == 404
 
 
+def test_duplicate_dispute_returns_the_same_due_by(api):  # A17
+    cid, headers = login(api, ROHAN)
+    account = api.get(f"/v1/customers/{cid}/accounts", headers=headers).json()[0]
+    txns = api.get(f"/v1/customers/{cid}/accounts/{account['id']}/transactions?limit=50", headers=headers).json()
+    swiggy = next(t for t in txns if t["description"] == "UPI/Swiggy" and float(t["amount"]) == -642)
+    body = {"kind": "dispute", "summary": "Charged twice for one Swiggy order", "transaction_id": swiggy["id"]}
+    first = api.post(f"/v1/customers/{cid}/tickets", json=body, headers=headers).json()  # new, or the earlier one
+    again = api.post(f"/v1/customers/{cid}/tickets", json=body, headers=headers)
+    assert again.status_code == 200 and again.json()["duplicate"] is True
+    assert again.json()["due_by"] and again.json()["due_by"] == first["due_by"]
+
+
+def test_only_a_debit_can_be_disputed(api):
+    cid, headers = login(api, ROHAN)
+    account = api.get(f"/v1/customers/{cid}/accounts", headers=headers).json()[0]
+    txns = api.get(f"/v1/customers/{cid}/accounts/{account['id']}/transactions?limit=50", headers=headers).json()
+    credit = next(t for t in txns if float(t["amount"]) > 0)  # the salary posts on the 1st, the seed day
+    body = {"kind": "dispute", "summary": "I do not recognise this credit", "transaction_id": credit["id"]}
+    r = api.post(f"/v1/customers/{cid}/tickets", json=body, headers=headers)
+    assert r.status_code == 422 and r.json() == {"detail": "only a debit can be disputed"}
+
+
+def test_demo_caller_ids_follow_the_list_order(api):  # A19
+    from voice_banking_agent.seed.generate import DEMO_CALLERS
+
+    for i, (_, phone, *_rest) in enumerate(DEMO_CALLERS, start=1):
+        assert lookup(api, phone)["customer_id"] == i
+
+
 def test_locked_caller_can_still_reach_a_human(api):
     cid = lookup(api, ANANYA)["customer_id"]
     body = {"kind": "handoff", "summary": "Locked out after failed checks; wants to speak to someone"}

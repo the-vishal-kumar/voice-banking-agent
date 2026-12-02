@@ -15,3 +15,7 @@ Hosted free tiers for the models: Deepgram (speech, on its sign-up credit), Groq
 ## Consequences
 - Quotas are a real failure mode: they get a dashboard panel and an alert. A daily call cap and a rate limit on the public demo's `/token` are planned, not built yet (2 Dec).
 - A real bank would want the models in its own cloud or region (data residency); today Deepgram, the Groq base URL and OpenAI are wired in `agent/main.py` and only model names and the voice come from the environment, so a swap is a small code change; making the providers configuration is planned.
+
+## Revised 2 Dec 2026
+- **Aura-2 has no Hindi voice.** Its voices are English, Spanish, German, French, Dutch, Italian and Japanese. Replies stay in English (see [0009](0009-language-scope.md)).
+- **The Flux option.** Deepgram's newer Flux text to speech has `-hi` voices. We haven't measured its first-byte latency, and it would be a new speech path to build and test. We keep it as the way to Hindi replies, with the self-hosted fallback, and don't use it now.

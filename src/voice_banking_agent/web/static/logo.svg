@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Gyaan Bank">
+  <rect width="48" height="48" rx="10" fill="#ffffff"/>
+  <path fill="#0b3b6f" d="M24 8 40 18H8z"/>
+  <path fill="#0b3b6f" d="M8 20h32v3H8zM12 25h4v11h-4zM22 25h4v11h-4zM32 25h4v11h-4zM8 38h32v3H8z"/>
+</svg>

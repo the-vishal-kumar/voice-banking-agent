@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -371,8 +372,8 @@ def create_ticket(customer_id: int, body: TicketIn, x_customer_session: Annotate
         check_session(customer_id, x_customer_session)
     one("SELECT 1 FROM customers WHERE id = %s", customer_id)
     if body.transaction_id is not None:  # only the customer's own transactions can be disputed
-        one(
-            "SELECT 1 FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id "
+        txn = one(
+            "SELECT t.amount FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id "
             "LEFT JOIN cards c ON c.id = t.card_id WHERE t.id = %s "
             "AND (a.customer_id = %s OR a.joint_holder_id = %s OR c.customer_id = %s)",
             body.transaction_id,
@@ -380,14 +381,16 @@ def create_ticket(customer_id: int, body: TicketIn, x_customer_session: Annotate
             customer_id,
             customer_id,
         )
+        if body.kind == "dispute" and txn["amount"] >= 0:
+            raise HTTPException(422, "only a debit can be disputed")
         dup = q(
-            "SELECT ticket_no, status FROM tickets WHERE customer_id = %s AND transaction_id = %s "
+            "SELECT ticket_no, status, due_by FROM tickets WHERE customer_id = %s AND transaction_id = %s "
             "AND status <> 'resolved'",
             customer_id,
             body.transaction_id,
         )
         if dup:
-            return JSONResponse({**dup[0], "duplicate": True}, 200)
+            return JSONResponse(jsonable_encoder({**dup[0], "duplicate": True}), 200)
     row = one(
         "INSERT INTO tickets (ticket_no, customer_id, kind, transaction_id, summary, status, due_by) "
         "VALUES ('GBT-' || to_char(now(), 'YYMM') || '-' || lpad(nextval('ticket_seq')::text, 6, '0'), "
