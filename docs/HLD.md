@@ -1,6 +1,6 @@
 # Vaani: high-level design
 
-What the system is, where it runs, and how one call moves through it. This describes the code as it is on 2 Dec 2026, not the plan. The module-level detail is in [LLD.md](LLD.md). Why each big choice was made is in [decisions/](decisions/).
+What the system is, where it runs, and how one call moves through it. This describes the code as it is on 3 Dec 2026, not the plan. The module-level detail is in [LLD.md](LLD.md). Why each big choice was made is in [decisions/](decisions/).
 
 ## 1. Purpose and scope
 
@@ -313,7 +313,7 @@ sequenceDiagram
     A->>C: Vaani speaks
     Note over A: voice_intents has no result yet; the intent result is set when the answer comes
     C->>A: "haan"
-    A->>A: hear(): pending dispute, yes parsed in code (whole words), confirm event
+    A->>A: hear(): pending dispute, whole turn judged in code (yes, no or unclear), confirm event
     A->>B: POST tickets kind dispute, transaction id, summary with the reason and merchant
     B-->>A: ticket_no, status, due_by, duplicate false
     Note over A,B: span corebank.dispute (metric tool write), voice_intents dispute ok, log "intent"
@@ -383,7 +383,7 @@ flowchart LR
 | Caller's full name | the token (JWT `name`) | logs, spans, metrics | The web log keeps the customer id and room only |
 | `customer_id`, `call_id` | logs, span attributes | metric labels | Internal ids, not personal data on their own. No metric has a per-call or per-customer label |
 
-**Confirmations are in code, not in the model.** A card block, a dispute, and a date of birth that could cost the last attempts happen only when a later caller turn answers yes to a pending item set in an earlier turn. Code parses the yes or no (whole words; if both appear, it is a no) before the LLM sees the turn. The tools `block_card` and `raise_dispute` only set the pending item. The prompt asks the model never to confirm for the caller; code does not rely on it. The same holds for every fact: balances, dates, references and policy figures come from templates or from quoted sources, never from model text ([decision 6](decisions/0006-facts-from-templates-confirmations-in-code.md)).
+**Confirmations are in code, not in the model.** A card block, a dispute, and a date of birth that could cost the last attempts happen only when a later caller turn answers yes to a pending item set in an earlier turn. Code judges the turn before the LLM sees it: it is a yes only if the whole turn is made of listed yes words and phrases (with fillers and the action's own echo); any refusal or negation makes it a no; a question or an auxiliary word makes it unclear, which is asked again once and cancelled on a second unclear turn. Vaani's own words coming back through the caller's microphone are taken off first, matched against her whole question, and a yes said before any of the question was played gets the question again ([LLD section 4.5](LLD.md#45-the-llm_node-gate-the-scrub-and-the-reply-check)). The tools `block_card` and `raise_dispute` only set the pending item. The prompt asks the model never to confirm for the caller; code does not rely on it. The same holds for every fact: balances, dates, references and policy figures come from templates or from quoted sources, never from model text ([decision 6](decisions/0006-facts-from-templates-confirmations-in-code.md)).
 
 Defence in depth on the trace path: Alloy deletes `input.value`, `output.value`, `llm.input_messages.*`, `llm.output_messages.*`, `llm.prompts*`, `gen_ai.prompt*`, `gen_ai.completion*`, any `*.arguments` and any `lk.*transcript|text|content*` attribute before Tempo or Phoenix stores a span.
 
@@ -442,7 +442,7 @@ Where the target is lost: on an LLM-routed turn the serial path is end of turn (
   - *Grounded policy answers.* After a policy search, any number in the answer must appear in the sources; if not, or if the answer is empty or just "I'm not sure", Vaani speaks `faq_unsure`.
   - *Untrusted bank text* (transaction descriptions) goes only into templates.
   - Each event counts in `voice_guardrail_events` and leaves a span event and a log line with no caller text.
-- **Demo protection** ([decision 10](decisions/0010-public-demo-protection.md)). One layer, in the web process, tested locally. `POST /token` takes JSON only (415 otherwise, which forces a cross-origin preflight that fails; there is no CORS). Per client IP, at most six tokens in any 60 seconds (`DEMO_TOKENS_PER_MIN_PER_IP`); at most 300 tokens a day across all IPs, on the Asia/Kolkata day (`DEMO_CALLS_PER_DAY`); both answer 429 with `Retry-After`. The client IP is the last `X-Forwarded-For` entry, which nginx writes from the real peer address; a request with no such header comes from the host or a container, skips the per-IP limit and counts toward the daily cap. An optional shared access code (`DEMO_ACCESS_CODE`, empty means open) is compared in constant time. The agent ends every call at five minutes (`DEMO_CALL_MAX_S`), with a spoken warning 30 seconds before. Every web response carries `nosniff`, no-referrer, a microphone-only Permissions-Policy, same-origin opener policy, and HSTS when the request came over HTTPS. Refusals count in `web_token_rejected{reason}`; two alerts watch for an injection spike and the daily cap.
+- **Demo protection** ([decision 10](decisions/0010-public-demo-protection.md)). One layer, in the web process, tested locally. `POST /token` takes JSON only (415 otherwise, which forces a cross-origin preflight that fails; there is no CORS). Per client IP, at most six tokens in any 60 seconds (`DEMO_TOKENS_PER_MIN_PER_IP`); at most 100 tokens a day across all IPs, on the Asia/Kolkata day (`DEMO_CALLS_PER_DAY`); both answer 429 with `Retry-After`. The client IP is the last `X-Forwarded-For` entry, which nginx writes from the real peer address; a request with no such header comes from the host or a container, skips the per-IP limit and counts toward the daily cap. An optional shared access code (`DEMO_ACCESS_CODE`, empty means open) is compared in constant time. The agent ends every call at five minutes (`DEMO_CALL_MAX_S`), with a spoken warning 30 seconds before. Every web response carries `nosniff`, no-referrer, a microphone-only Permissions-Policy, same-origin opener policy, and HSTS when the request came over HTTPS. Refusals count in `web_token_rejected{reason}`; two alerts watch for an injection spike and the daily cap.
 - **Fail closed.** Missing or short secrets stop the core bank (16+ characters) and the web service (LiveKit secret 32+). In production the agent, core bank and web refuse to start while any of the eight `.env.example` secret values is set; `make up` refuses them for every service, Postgres, Grafana and Phoenix included.
 - **Network.** Every container port binds to 127.0.0.1; nginx is the only public entry. The Docker socket is behind a read-only proxy on an internal network only Alloy joins. LiveKit's metrics reach Alloy through a one-path nginx bridge for one address.
 - **Browser.** Strict CSP, livekit-client vendored with an integrity hash, no third-party scripts.
@@ -462,7 +462,7 @@ The next steps are in [COST.md section 4](COST.md#4-monthly-totals) and [decisio
 | 100,000 | 3 agent nodes, a LiveKit/SIP node, a Postgres node, an observability node |
 | 1,000,000 | 8 agent nodes, 2 LiveKit/SIP, Postgres primary and replica, Redis for multi-node LiveKit, 2 observability nodes; Deepgram and Groq contracts instead of list limits |
 
-Code limits that bind before the hardware does: the core bank keeps faults and its session signing key in process memory, so it can run only one process today (`corebank/app.py:73-75`, `corebank/faults.py:25`).
+Code limits that bind before the hardware does: the core bank keeps faults and its session signing key in process memory, so it can run only one process today (`corebank/app.py:74-76`, `corebank/faults.py:25`).
 
 ### 7.5 Observability
 

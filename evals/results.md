@@ -1,5 +1,7 @@
 # Eval results
 
+> Note (3 Dec 2026): these runs predate the 3 Dec due-date routing. E6 and E7 ("when is my ... due") are now answered in code with no LLM request, as the E5 dispute already is.
+
 Date: 2026-12-02 20:24 IST. LLM requests answered: Groq openai/gpt-oss-120b 0, OpenAI gpt-6-luna 28. Prompt version: 9c3660bd5d62. Runs: 2. Result: PASS.
 
 ## Run 1

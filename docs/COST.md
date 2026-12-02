@@ -2,7 +2,7 @@
 
 Prices checked on **1 Dec 2026** against each provider's own page where one exists (sources at the end). Dollars throughout, with rupees at **₹94 per $** (the rupee traded at 93.3–94.5 in November 2026). Every figure is list price before GST.
 
-**The short version.** A 3-minute call costs about **$0.06–0.075 (₹5.5–7)** at scale. That is about **2 cents (₹1.8–2.3) per minute**, phone line included. Text to speech is the largest item at about 55% of the bill. The phone line comes next at about 20%, then speech to text at 10–20%. The LLM is about 6% and the servers are under 5%. Decision 8 is right to aim at speech rather than tokens.
+**The short version.** A 3-minute call costs about **$0.06–0.075 (₹5.5–7)** at scale. That is about **2 cents (₹1.8–2.3) per minute**, phone line included. Text to speech is the largest item at about 55% of the bill. The phone line comes next at about 20%, then speech to text at 10–20%. The LLM is about 6% and the servers are under 5%. So the planned savings rightly aim at speech (voice-gated speech to text, an audio cache) rather than tokens.
 
 ## 1. What is measured and what is assumed
 
@@ -13,7 +13,7 @@ Nothing below comes from billing data yet. Right now the demo runs on Deepgram's
 | Speech-to-text audio format | 16-bit PCM, 16 kHz, mono (256 kbit/s) | **Read from the code**: the Deepgram plugin sends `linear16` |
 | Is speech to text gated by voice activity today? | **No.** Every caller audio frame is streamed to Deepgram. Silero VAD only decides when a turn ends and when the caller barges in | **Read from the code**: the framework's default `stt_node` streams the whole input to a streaming STT. VAD only wraps STT that can't stream |
 | Spoken template lengths | greeting 106 chars, verified 67, one-account balance ~156, handoff 169, wrong date of birth 118 | **Measured**: `len()` of each line in `speech.py` |
-| System prompt | 764 characters, 133 words, roughly 170 tokens. With three tool schemas and chat framing, about 400–450 tokens per request (two schemas until 2 Dec) | Prompt length **measured**; token count **estimated**, not read from the usage field |
+| System prompt | 1,284 characters, 203 words (3 Dec). With the nine tool schemas and chat framing, the text eval measured 960–1,050 prompt tokens a request (section 3). An earlier estimate of 400–450 tokens was made with two or three schemas | Prompt length **measured**; tokens a request **measured** in the text eval |
 | LLM reply cap | 200 tokens, reasoning effort `low` | **In the code** |
 | Turn latency | 1.2–1.7 s from the caller going quiet to Vaani speaking, on a laptop | **Measured** (docs/JOURNEY.md) |
 | Call length | 3 minutes | Assumed |
@@ -24,7 +24,7 @@ Nothing below comes from billing data yet. Right now the demo runs on Deepgram's
 | Busy hour | 12% of a day's calls | Assumed (a typical contact-centre profile) |
 | Capacity of an agent server | 15–20 concurrent calls per 4 dedicated vCPU | From LiveKit's guidance of 10–25 per 4 cores and 8 GB. **Not load-tested on this stack yet** |
 
-**What "template turn" means here.** In this code, the greeting is the only line spoken without any LLM call. The date-of-birth check, the balance and the handoff each take one LLM call to choose the tool. The tool then speaks a fixed template, and no second LLM pass writes the reply. So templates don't remove the routing call. On the balance path they remove the generation pass after each tool: 3 LLM calls instead of 5. They also keep every number out of the model's mouth.
+**What "template turn" means here.** In this code, the greeting and the date-of-birth check are spoken without any LLM call: since 2 Dec code reads and checks the date, and preemptive generation stays off until the caller is verified. The balance and the handoff each take one LLM call to choose the tool. The tool then speaks a fixed template, and no second LLM pass writes the reply. So templates don't remove the routing call. On the balance path they remove the generation pass after each tool: 3 LLM calls instead of 5. (That count, and profile A's 5 calls, still include one call for the date of birth, so the LLM line is slightly high today; not recomputed.) They also keep every number out of the model's mouth.
 
 ## 2. Unit prices (checked 1 Dec 2026)
 
@@ -50,9 +50,9 @@ Nothing below comes from billing data yet. Right now the demo runs on Deepgram's
 Two profiles for the same 3-minute call:
 
 - **A, as built:** speech to text is not gated, there is no audio cache, and prompt caching is not counted. Today's prompt is probably below the 128–1,024-token prefix Groq needs before caching applies.
-- **B, with decision 8:** voice-gated speech to text; 20% of characters served from an audio cache (this needs the templates split into fixed and variable sentences; see section 5); half the input tokens hitting the prompt cache.
+- **B, with the planned speech savings:** voice-gated speech to text; 20% of characters served from an audio cache (this needs the templates split into fixed and variable sentences; see section 5); half the input tokens hitting the prompt cache.
 
-| Per call | A: as built | Arithmetic | B: with decision 8 | Arithmetic |
+| Per call | A: as built | Arithmetic | B: with the planned savings | Arithmetic |
 |---|---|---|---|---|
 | Speech to text | $0.0144 | 3.0 min × $0.0048 | $0.0067 | 1.4 min × $0.0048 |
 | Text to speech | $0.0405 | 1,350 chars × $0.030/1k | $0.0324 | 1,080 chars × $0.030/1k |
@@ -78,11 +78,11 @@ So the Luna fallback costs about $0.003 *less* per call than Groq's paid tier on
 
 *Historical: the same table for `gpt-4.1-mini`, the fallback until 2 Dec ($0.40 per M input, $1.60 output):* A $0.0058 a call (5 × (2,500 × $0.40 + 100 × $1.60) / 1M), B $0.0039, about $0.0013 more than Groq on A. At the old 300-call cap that was at most about $52 a month; at today's 100-call cap it would be about $6.24.
 
-**The demo's daily cap and its worst case (decided by Vishal, 2 Dec 2026).** `DEMO_CALLS_PER_DAY` is 100 (was 300), so the worst month is 3,000 calls. **With `gpt-6-luna`, the fallback since 2 Dec, the worst case is about $1.74 a month**: 1,050 prompt and 22 completion tokens a request (measured in the text eval with only the fallback answering) is 1,050 × $0.10 / 1M + 22 × $0.50 / 1M = $0.00012 a request, $0.0006 a call of 5 requests, and 3,000 × $0.00058 ≈ $1.74, even if Groq's free tier answers nothing. For comparison, measured the same way (2 runs, 28 requests), `gpt-4.1-mini` used 960 prompt and 20 completion tokens a request on average, so one request is 960 × $0.40 / 1M + 20 × $1.60 / 1M = $0.00042. A call at the section 1 size (5 requests) is about $0.0021, and **3,000 × $0.0021 ≈ $6.24 a month** even if Groq's free tier answers nothing, under the $10 goal. `gpt-6-luna` was measured the same way (1,050 prompt, 22 completion tokens a request; $0.10 per M input, $0.50 per M output, $0.01 cached, from third-party price pages that agree; OpenAI's own page could not be confirmed): about $0.00012 a request, $0.0006 a call, $1.74 a month at the cap. It answers about as fast (median time to first token 0.89 s against 0.84 s for `gpt-4.1-mini`; p90 1.19 s against 1.11 s). It is called with reasoning off, which it needs to call tools. Its one eval difference (E12: it declines another bank's loan rate as off-topic instead of searching the policies) was accepted by the orchestrator as safe, because nothing is made up; `OPENAI_MODEL=gpt-4.1-mini` brings the old fallback back.
+**The demo's daily cap and its worst case (decided by Vishal, 2 Dec 2026).** `DEMO_CALLS_PER_DAY` is 100 (was 300), so the worst month is 3,000 calls. **With `gpt-6-luna`, the fallback since 2 Dec, the worst case is about $1.74 a month**: 1,050 prompt and 22 completion tokens a request (measured in the text eval with only the fallback answering) is 1,050 × $0.10 / 1M + 22 × $0.50 / 1M = $0.00012 a request, $0.0006 a call of 5 requests, and 3,000 × $0.00058 ≈ $1.74, even if Groq's free tier answers nothing. For comparison, measured the same way (2 runs, 28 requests), `gpt-4.1-mini` used 960 prompt and 20 completion tokens a request on average, so one request is 960 × $0.40 / 1M + 20 × $1.60 / 1M = $0.00042. A call at the section 1 size (5 requests) is about $0.0021, and **3,000 × $0.0021 ≈ $6.24 a month** even if Groq's free tier answers nothing, under the $10 goal. `gpt-6-luna` was measured the same way (1,050 prompt, 22 completion tokens a request; $0.10 per M input, $0.50 per M output, $0.01 cached, from third-party price pages that agree; OpenAI's own page could not be confirmed): about $0.00012 a request, $0.0006 a call, $1.74 a month at the cap. It answers about as fast (median time to first token 0.89 s against 0.84 s for `gpt-4.1-mini`; p90 1.19 s against 1.11 s; both from the first side-by-side eval in the same harness. Two later Luna-only runs on the final banking code measured 0.78 s median and 1.07 s p90). It is called with reasoning off, which it needs to call tools. Its one eval difference (E12: it declines another bank's loan rate as off-topic instead of searching the policies) was accepted by the orchestrator as safe, because nothing is made up; `OPENAI_MODEL=gpt-4.1-mini` brings the old fallback back.
 
 **Deepgram still runs on its sign-up credit.** At the cap, 100 calls a day of 3 minutes use about 100 × ($0.0144 + $0.0405) = $5.50 of credit a day, and up to about $9 a day if every call runs the full 5 minutes. The repo's docs don't record the credit balance, so how long it lasts at that rate isn't stated here.
 
-**Today's demo call** (date of birth, balance, one small-talk reply, about 1.5 minutes, about 410 characters, 3 LLM calls of about 600 tokens) (since 2 Dec the date of birth is read and checked in code with no spoken LLM reply; the framework still starts a request on that turn and cancels it, so whether it is billed is not yet measured) works out to about $0.020, or ₹1.9, at list price, with no phone line.
+**Today's demo call** (date of birth, balance, one small-talk reply, about 1.5 minutes, about 410 characters, 3 LLM calls of about 600 tokens) (since 2 Dec the date of birth is read and checked in code, and the framework's preemptive generation stays off until the caller is verified, so the date turn makes no LLM request at all; the 3 LLM calls here were counted before that change, so the figure may be slightly high) works out to about $0.020, or ₹1.9, at list price, with no phone line.
 
 ## 4. Monthly totals
 
@@ -167,7 +167,7 @@ Figures are monthly savings at 1M calls, starting from profile A ($74.7K).
 
 Measured 2 Dec 2026 from the eval transcripts (4 runs of the 15 scenarios, the caller turns after the date of birth): fixed sentences are 22.8% of the characters Vaani spoke (3,146 of 13,795). That is the most an audio cache of fixed sentences could save on speech synthesis for this mix.
 
-Decision 8's planned items (gating, audio cache, prompt cache) together take A to B: **−$16.8K a month, −22%**. The FAQ cache and the Growth plan take it to about $52.5K, or ₹4.9 a call.
+The planned savings (voice gating, an audio cache, the prompt cache) together take A to B: **−$16.8K a month, −22%**. The FAQ cache and the Growth plan take it to about $52.5K, or ₹4.9 a call.
 
 ### Self-hosted speech: where it breaks even
 
@@ -213,7 +213,7 @@ At low volume the people cost is the whole cost. At 1M calls the vendors are, an
 > - **Where the money goes:** text to speech about 55%, phone line about 20%, speech to text 10–20%, LLM about 6%, servers under 5%.
 > - **The biggest levers are speech, not tokens.** Voice-gated speech to text saves 53% of that line. Caching fixed sentences saves about 20% of text to speech. Self-hosting text to speech removes the largest line, and on a GPU it breaks even at roughly 30K–120K calls a month.
 > - **1M calls a month ≈ $58K at list price.** Busy hour about 200 erlangs, 221 channels for 1% blocking, 8 agent nodes of 8 vCPU. Both Deepgram's and Groq's standard limits are exceeded there, so contracts replace list prices.
-> - **Templates speak the facts.** On the balance path only the greeting skips the LLM. Templates cut LLM calls from 5 to 3 and keep numbers out of the model.
+> - **Templates speak the facts.** On the balance path the greeting and, since 2 Dec, the date of birth skip the LLM. Templates cut LLM calls from 5 to 3 (counted with the date still on the LLM) and keep numbers out of the model.
 > - **A bank adds about 1.5× at scale**, and much more at low volume, where on-call people dominate.
 
 ## Sources (checked 1 Dec 2026)

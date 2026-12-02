@@ -16,8 +16,8 @@ BM25 in the standard library, built once at import in `agent/faq.py`. No model, 
 | Option | Memory | Added latency per FAQ turn | Verdict |
 |---|---|---|---|
 | BM25 in the standard library, built at import | about 0 MiB (~40 chunks, under 100 KB) | under 1 ms | **chosen** |
-| Self-hosted multilingual embedding model in each agent job process | about 120-470 MB weights plus about 100 MiB runtime per process; 3 processes cost about 600-700 MiB, and the agent has 1408 MiB against a 963 MiB peak | +20-60 ms per embed (estimate) | rejected: breaks the agent limit and eats more than half the 1152 MiB reserve |
-| The same model in its own container, with pgvector | about 300 MiB new container (estimate) | +20-60 ms plus an HTTP hop | rejected: 26% of the reserve for about 40 short passages |
+| Self-hosted multilingual embedding model in each agent job process | about 120-470 MB weights plus about 100 MiB runtime per process; 3 processes cost about 600-700 MiB, and the agent has 1408 MiB against a 963 MiB peak | +20-60 ms per embed (estimate) | rejected: breaks the agent limit and eats more than half the 1120 MiB reserve (1152 MiB when this was decided, before LiveKit took 32 MiB of it) |
+| The same model in its own container, with pgvector | about 300 MiB new container (estimate) | +20-60 ms plus an HTTP hop | rejected: 27% of the reserve for about 40 short passages |
 | Hosted embeddings API | 0 | +150-350 ms network, a new secret and a new provider | rejected |
 
 pgvector and embeddings were dropped for memory, not for quality: with 5 documents the corpus is too small for semantic search to beat keywords, and the memory is better spent on the live calls.

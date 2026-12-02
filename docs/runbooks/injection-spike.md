@@ -12,7 +12,7 @@ Five or more caller turns were caught as prompt injection in the last 15 minutes
 - Where it came from: Calls dashboard, Banking row, then Demo tokens (panel 115). A burst of issued tokens next to the spike points at one source.
 - Logs: `{service="agent"} | json | msg="guardrail" and kind="injection"`. The line carries `call_id` and `trace_id` only, never the caller's words.
 - Web side: `sum by (reason) (increase(web_token_rejected_total[15m]))` (the web logs no line per rejection). Rejections by `rate_limit` or `access_code` at the same time suggest the same visitor is also pushing the front door.
-- One call: `{service="agent", call_id="<id>"}`, then open the trace in Tempo. The `guardrail` span event shows `kind` and `by`.
+- One call: `{service="agent"} | call_id="<id>"`, then open the trace in Tempo. The `guardrail` span event shows `kind` and `by`.
 
 ## Likely causes
 1. Someone testing the demo for fun (a few calls, one `call_id` each, spread over minutes).

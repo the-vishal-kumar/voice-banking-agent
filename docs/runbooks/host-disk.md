@@ -14,7 +14,7 @@ Free space on `/` is under 15 percent for 10 minutes. No data also fires. Loki, 
 ## Likely causes
 1. Docker images and build cache from deploys.
 2. Logs or traces above their retention (14 days) because of volume.
-3. Metrics database growth (15 days or 1 GB).
+3. Metrics database growth (14 days or 1 GB).
 4. Core dumps or large files outside Docker.
 
 ## Fix
