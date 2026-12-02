@@ -2203,3 +2203,14 @@ def test_polish_meeras_emi_question_reads_the_due_date_in_code():
     line = run(c.call.route("When is my home loan EMI due?"))
     assert line.startswith("Your home loan EMI of thirty-eight thousand, five hundred rupees")
     assert c.call.intents == ["due_dates"]
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["I heard the second of January nineteen ninety one", "the second of January, nineteen ninety one. Yes"],
+)
+def test_polish_her_read_back_date_without_hyphens_is_still_hers(said):
+    # her line says "ninety-one"; speech to text writes "ninety one": the echo is matched either way
+    bank, c, _ = readback_after_a_miss(1)
+    hear_over(c, said, None)
+    assert bank.count("verify") == 1 or said.endswith("Yes"), said

@@ -275,8 +275,9 @@ def unecho(text: str, line: str) -> str:
     the caller's microphone and speech to text puts it before the answer ("Swiggy. Yes, please.", 2 Dec). Only the
     longest run of consecutive words of her line is taken off; the gate then judges the rest. A run never takes a
     question or auxiliary word ("Is that correct", "Shall I go ahead" stay questions), and a lone yes word is kept."""
-    said = [w for w in map(_bare, line.split()) if w]
-    tokens = text.split()
+    # hyphens split on both sides: her "twenty-seventh" comes back from speech to text as "twenty seventh"
+    said = [w for w in map(_bare, line.replace("-", " ").split()) if w]
+    tokens = text.replace("-", " ").split()
     words = [_bare(t) for t in tokens]
     run = 0
     for i in range(len(said)):
