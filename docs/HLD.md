@@ -52,7 +52,7 @@ flowchart LR
     bank --> db
     agent -- "audio stream, text" --> dg
     agent -- "chat completions" --> groq
-    agent -. "only when Groq fails" .-> oai
+    agent -. "when Groq refuses (most busy-day requests on the free key)" .-> oai
     agent & bank & web -- "OTLP spans, JSON logs, metrics" --> obs
     oncall -- "HTTPS via nginx" --> obs
 ```
@@ -251,7 +251,7 @@ sequenceDiagram
     D-->>A: final transcript
     A->>A: Silero VAD ends the turn, then on_user_turn_completed
     A->>A: Call.hear: dates.parse gives 1990-04-12
-    Note over A: any preemptive LLM request is an empty stream (llm_node gate), log "date heard" (parts only)
+    Note over A: no LLM request: preemptive generation is off until VERIFIED, and llm_node sends nothing for a date, log "date heard" (parts only)
     A->>B: POST /v1/customers/{id}/verify (date in body)
     B->>P: compare dob, reset failed_auth
     B-->>A: verified, session bound to customer and call_id
@@ -389,7 +389,7 @@ Defence in depth on the trace path: Alloy deletes `input.value`, `output.value`,
 
 **Known gaps** (true of the code today):
 
-- **A date the parser can't read.** The gate keys on what `dates.parse` and a four-digit check recognise. A date in a form the parser doesn't know (Hindi number words, for example) is not seen as a date and can reach the LLM like any other words. Hindi and Hinglish callers stay on `en-IN` speech to text until verified, which narrows this. Preemptive generation is no longer a gap: the framework's early request also passes `llm_node`, which makes none for a date turn.
+- **A date the parser can't read.** The gate keys on what `dates.parse` and a four-digit check recognise. A date in a form the parser doesn't know (Hindi number words, for example) is not seen as a date and can reach the LLM like any other words. Hindi and Hinglish callers stay on `en-IN` speech to text until verified, which narrows this. Preemptive generation is no longer a gap: it is off until the caller is verified, and even after that `llm_node` makes no request for a date turn.
 - **The injection detector is a list of English patterns.** It stops the common phrasings before any LLM call. A paraphrase, or Hindi, can get past it. What holds then is that no tool moves money, tools take no ids, and the number filter and templates sit after the model.
 - **Merchant names stay out of the LLM.** Vaani's spoken lines join the chat history, so the lines that carry bank text (the recent transactions, a dispute confirmation) are replaced in every request by a note such as "[read out the caller's last five transactions]". "Dispute the second one" is resolved in code against the list last read out.
 - **Third parties see content.** Deepgram hears all caller audio; the LLM provider sees transcripts of non-date turns and Vaani's spoken lines, including balances and last 4 digits (not merchant names), and the policy text a search returns. That is the residency problem in [COST.md section 6](COST.md#6-what-a-real-bank-deployment-adds).
@@ -412,7 +412,7 @@ The target is **p95 under 1.8 s** from the caller going quiet to Vaani's first a
 
 The p50 figures are from the local Prometheus over 14 days, by `source` label. That window includes fault drills and scripted test calls, so the p95 column uses the runbook's figures for ordinary traffic where they exist. The stages overlap (speech-to-text final and end of turn both start at the end of speech), so they don't add up to end to end.
 
-Where the target is lost: on an LLM-routed turn the serial path is end of turn (about 0.6 s of VAD silence) + LLM first token (about 0.3 s, plus the rest of the reply, held until the stream ends) + core bank + text-to-speech first byte (about 0.4 s). The medians fit 1.8 s; the tail doesn't. The date-of-birth turn makes no LLM request (the `llm_node` gate returns an empty stream, so even a preemptive request is never sent). Tuning levers, not yet done: shorter VAD silence, streaming the LLM reply by sentence (`drop_text_on_tool_turns` holds it to the end), and a smaller model.
+Where the target is lost: on an LLM-routed turn the serial path is end of turn (about 0.6 s of VAD silence) + LLM first token (about 0.3 s, plus the rest of the reply, held until the stream ends) + core bank + text-to-speech first byte (about 0.4 s). The medians fit 1.8 s; the tail doesn't. The date-of-birth turn makes no LLM request (preemptive generation is off until verification, and the `llm_node` gate returns an empty stream for a date). Tuning levers, not yet done: shorter VAD silence, streaming the LLM reply by sentence (`drop_text_on_tool_turns` holds it to the end), and a smaller model.
 
 **FAQ turns pay a second LLM pass.** A policy question costs two requests: the first chooses `search_policy`; the search itself takes under 1 ms (BM25 in the standard library); the tool then returns the matching policy text, and a second request writes a short answer from it. That second pass adds about 0.6-0.9 s on top of a normal LLM turn (an estimate from the first-token and reply times above, not yet measured on the stack). The answer is held until the stream ends so that code can check it against its sources before it is spoken. Only FAQ turns pay this: a miss speaks `faq_none` at once with no second pass, and every other tool speaks a template with no LLM reply after the tool. A dispute adds several sequential core-bank reads (accounts, then each account's and credit card's transactions, then cards), each under 0.1 s without a fault ([ADR 0007](decisions/0007-faq-lexical-retrieval.md) has the memory and latency table for the embedding options that were dropped).
 
@@ -473,7 +473,7 @@ The aim is that a production problem can be explained from telemetry alone: a da
 - **One trace per call**: `voice.call` with `voice.turn`, `llm.request`, `voice.tool`, `faq.search` and `corebank.*` children; `traceparent` carries it into the core bank's server and database spans.
 - **Phoenix** gets only `voice.call` and `llm.request`: model, tokens, first-token time, tool names, never the prompt or reply.
 - **Retention** 14 days everywhere (metrics also capped at 1 GB).
-- **Memory**: container limits add up to 5536 MiB, with 1120 MiB of the 6656 MiB cap still unused after the banking phase. The phase added no container: the policy index is under 1 MiB per job process and the limiter state is a dict in the web process. The reserve stays for a later Hindi text-to-speech path or a self-hosted speech fallback ([decision 5](decisions/0005-hosting-and-capacity.md)).
+- **Memory**: LiveKit's limit is 160m (128m until 2 Dec, after a 100.6 MiB peak); container limits add up to 5536 MiB, with 1120 MiB of the 6656 MiB cap still unused after the banking phase. The phase added no container: the policy index is under 1 MiB per job process and the limiter state is a dict in the web process. The reserve stays for a later Hindi text-to-speech path or a self-hosted speech fallback ([decision 5](decisions/0005-hosting-and-capacity.md)).
 
 ## 8. Key decisions
 

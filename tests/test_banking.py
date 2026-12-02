@@ -1667,3 +1667,148 @@ def test_review3_notes_carry_the_offset_of_the_first_merchant():
     tx = c.tool(c.call.transactions("account"))
     note, at = c.call.notes[tx]
     assert tx[at:].startswith("Swiggy") and "Swiggy" not in tx[:at]
+
+
+# --- QA round 3, N1b: a write or a read-back needs the whole turn to be an assent ------------------------------------
+
+NOT_A_YES = [
+    # QA round 3: negations the old word list missed
+    "I cannot confirm that", "I cannot confirm", "Cannot confirm, sorry", "didnt confirm", "isnt correct",
+    "dont block it", "dont do it",
+    # refusals and questions
+    "I'm unable to confirm", "I refuse to confirm", "hardly correct", "it is incorrect, yes", "should I confirm?",
+    "what happens if I confirm?", "do I have to block it?", "Yes? What do you mean?",
+    # rounds 2 and 3
+    "that's not correct", "no that's not correct", "I didn't confirm", "not correct", "I don't think so",
+    "never mind", "That’s not correct.", "yes, actually no", "it's not right", "I never said yes", "nahi, galat hai",
+    "mat karo", "correct? no", "that isn't correct",
+    # more of the class
+    "I wont confirm", "can you block it", "will it be blocked", "yes but later", "maybe", "I guess so",
+    "yes if you must", "confirm what", "why", "block the other card", "I think so",
+]  # fmt: skip
+CLEAR_YES = [
+    "yes", "Yes.", "yes please", "yes, block it", "block it", "go ahead", "yes go ahead", "haan", "haan ji",
+    "ji haan", "haanji", "yes, confirm", "confirm", "correct", "that's right", "yes that's right", "yeah, do it",
+    "yes please do", "haan, kar do", "okay yes", "yes, thank you", "absolutely",
+]  # fmt: skip
+
+
+def _block_bank():
+    return FakeBank(accounts=[acct(1, "1001")], cards=[card(5, "debit", "4321")])
+
+
+@pytest.mark.parametrize("said", NOT_A_YES)
+def test_n1b_nothing_but_an_assent_blocks_a_card(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    out = c.hear(said)
+    assert bank.count("block") == 0, (said, out)
+    assert out in (LINES["card_kept"], LINES["confirm_again"]), (said, out)
+
+
+@pytest.mark.parametrize("said", NOT_A_YES)
+def test_n1b_nothing_but_an_assent_raises_a_dispute(said):
+    bank = rohan()
+    c = Caller(bank)
+    run(c.call.route("Swiggy charged me twice"))
+    c.hear(said)
+    assert bank.count("dispute") == 0, said
+
+
+@pytest.mark.parametrize("said", NOT_A_YES)
+def test_n1b_nothing_but_an_assent_sends_a_read_back(said):
+    bank, c, _ = readback_after_a_miss(1)
+    out = c.hear(said)
+    assert bank.count("verify") == 1, (said, out)  # the read-back date was never sent: no attempt, no lock
+    assert c.call.attempts_left == 1
+
+
+@pytest.mark.parametrize("said", CLEAR_YES)
+def test_n1b_a_clear_yes_blocks(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    c.hear(said)
+    assert bank.count("block") == 1, said
+
+
+@pytest.mark.parametrize("said", CLEAR_YES)
+def test_n1b_a_clear_yes_raises_the_dispute(said):
+    bank = rohan()
+    c = Caller(bank)
+    run(c.call.route("Swiggy charged me twice"))
+    c.hear(said)
+    assert bank.count("dispute") == 1, said
+
+
+@pytest.mark.parametrize("said", ["ok", "ji", "right", "sure", "okay", *CLEAR_YES])
+def test_n1b_the_read_back_takes_the_spec_yes_words(said):
+    bank, c, _ = readback_after_a_miss(2)
+    c.hear(said)
+    assert bank.count("verify") == 2, said
+
+
+@pytest.mark.parametrize("said", ["no", "No.", "nope", "no, stop", "nahi"])
+def test_n1b_a_plain_no_cancels(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    assert c.hear(said) == LINES["card_kept"]
+
+
+def test_n1b_unclear_twice_cancels():
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    assert c.hear("I guess so") == LINES["confirm_again"]
+    assert c.hear("maybe") is None and c.call.aside == LINES["card_kept"] and c.call.pending is None
+    assert bank.count("block") == 0
+
+
+# --- security review of round 4: question words anywhere, and Devanagari ------------------------------------------
+
+
+@pytest.mark.parametrize("said", ["yes is that the card", "yes do I", "yes, can you", "yes, should I", "yes was it"])
+def test_review4_a_question_word_anywhere_is_not_a_yes(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    assert c.hear(said) == LINES["confirm_again"]
+    assert bank.count("block") == 0
+
+
+@pytest.mark.parametrize("said", ["yes नहीं", "नहीं", "हाँ नहीं", "मत करो", "ना", "गलत है"])
+def test_review4_a_devanagari_no_is_a_no(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    assert c.hear(said) == LINES["card_kept"]
+    assert bank.count("block") == 0
+
+
+@pytest.mark.parametrize("said", ["हाँ", "हां", "हाँ जी", "हाँ, block it", "जी हाँ", "हाँ।"])
+def test_review4_a_devanagari_yes_writes(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    c.hear(said)
+    assert bank.count("block") == 1, said
+
+
+@pytest.mark.parametrize("said", ["हाँ कौन सा", "yes कल"])
+def test_review4_an_unknown_word_in_any_script_is_unclear(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    assert c.hear(said) == LINES["confirm_again"]
+    assert bank.count("block") == 0
+
+
+@pytest.mark.parametrize("said", ["do it", "please do", "that is right", "yes please do"])
+def test_review4_listed_phrases_with_auxiliary_words_still_write(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    c.hear(said)
+    assert bank.count("block") == 1, said

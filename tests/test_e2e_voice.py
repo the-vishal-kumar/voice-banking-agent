@@ -272,12 +272,11 @@ def test_dispute_by_voice(request_words):
         ),
     ],
 )
-def test_negated_answer_writes_nothing_by_voice(phone, dob_words, request_words, asked, kept):
+@pytest.mark.parametrize("answer", ["That's not correct.", "I cannot confirm that."])
+def test_negated_answer_writes_nothing_by_voice(phone, dob_words, request_words, asked, kept, answer):
     """QA round 2, N1: "That's not correct." to a dispute or a block is a no. Writes nothing, so it needs no reset."""
     transcript, audio = asyncio.run(
-        call_and_listen(
-            asked, phone=phone, dob_words=dob_words, question=request_words, then=(("That's not correct.", kept),)
-        )
+        call_and_listen(asked, phone=phone, dob_words=dob_words, question=request_words, then=((answer, kept),))
     )
     heard = normalise(" ".join(transcript))
     report = f"\nVaani said: {' | '.join(transcript)}\nthe call audio: {' | '.join(audio)}"
@@ -311,3 +310,20 @@ def test_read_back_by_voice_makes_no_llm_request_before_verification():
     print(report)
     assert "i heard the first of january nineteen ninety" in heard, report
     assert "help you today" in heard, report
+
+
+@MUTATES
+def test_yes_please_blocks_by_voice():
+    """QA round 3: a clear yes still writes. Blocks Priya's debit card for good; reset with make seed."""
+    transcript, audio = asyncio.run(
+        call_and_listen(
+            "this cant be undone",
+            phone="+915000000002",
+            dob_words="the third of September, nineteen ninety four",
+            question="I lost my debit card.",
+            then=(("Yes please.", "is now blocked"),),
+        )
+    )
+    heard = normalise(" ".join(transcript))
+    print(f"\nVaani said: {' | '.join(transcript)}")
+    assert "is now blocked" in heard, transcript

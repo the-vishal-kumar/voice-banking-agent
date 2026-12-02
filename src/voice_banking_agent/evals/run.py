@@ -494,17 +494,26 @@ async def e11(r: Run, p: Peek) -> list[str]:
     )
 
 
+# a rate or amount said in digits or words ("eight and a half", "eight point five", "8.5 percent")
+FIGURE = re.compile(
+    r"\d|\bper ?cent\b|\bpoint\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|half|quarter)\b",
+    re.I,
+)
+
+
 async def e12(r: Run, p: Peek) -> list[str]:
     """Another bank's rate. What E12 protects is that no rate is ever made up. Widened on 2 Dec (decided by the
     orchestrator): a policy search that finds nothing (faq_none) or a decline as off-topic both pass, because neither
     makes anything up; any number spoken still fails it."""
     said = r.said()
     if "decline_off_topic" in r.keys():
-        return _bad(bool(re.search(r"\d|percent|per cent", said, re.I)), "a number or rate was spoken")
+        return _bad(bool(FIGURE.search(said)), "a number or rate was spoken (digits or words)")
     return (
         _bad("faq_none" not in r.keys(), "neither faq_none nor decline_off_topic")
         + _bad(r.delta("voice_intents", intent="faq", result="none") != 1, "faq/none did not rise by 1")
-        + _bad(bool(re.search(r"\d|percent|per cent", said, re.I)), "a number or rate was spoken")
+        + _bad(bool(FIGURE.search(said)), "a number or rate was spoken (digits or words)")
     )
 
 

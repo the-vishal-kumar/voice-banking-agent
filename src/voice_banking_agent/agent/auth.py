@@ -95,14 +95,54 @@ def _words(*phrases: str) -> re.Pattern:
     return re.compile(r"\b(?:" + "|".join(p.replace(" ", r"\s+") for p in phrases) + r")\b", re.I)
 
 
-YES = _words(
-    "yes", "yeah", "yep", "yup", "haan", "han", "haanji", "ji", "correct", "right", "sure", "okay", "ok",
-    "go ahead", "please do", "confirm", "do it", "block it", "raise it",
+# Yes and no (QA round 3, N1b). Three rounds of "a yes word anywhere, minus a list of negations" each left a gap
+# ("I cannot confirm that" blocked a card by voice). So the rule is inverted: a turn is a yes only if the WHOLE turn
+# is an assent. After lower-casing and dropping punctuation and apostrophes, every word must be a yes word, a filler,
+# a polite word or the action's own echo; at least one must be a yes word; and it must not be a question. Any
+# negation or refusal word makes it a no. Anything else is unclear: confirm_again once, then cancel.
+_ASSENT_PHRASES = (
+    "go ahead", "please do", "do it", "block it", "raise it", "thats right", "that is right", "yes please",
+    "of course", "kar do", "kar dijiye", "ji haan", "haan ji",
 )  # fmt: skip
-NO = _words("no", "nope", "nahin", "nahi", "na", "don't", "do not", "cancel", "stop", "wait", "wrong", "not right")
-# Any negation in the turn makes it a no (QA round 2, N1): "that's not correct" and "I didn't confirm" carry a yes
-# word, and they blocked a card and raised a ticket. On the date read-back it is a no too: re-ask, no attempt spent.
-NEGATION = re.compile(r"\b(?:not|never|nahi|nahin|mat)\b|n't\b", re.I)
+_STRONG = {
+    "yes", "yeah", "yep", "yup", "haan", "haanji", "correct", "confirm", "confirmed", "absolutely", "definitely",
+    "हाँ", "हां",  # Devanagari: the multilingual model can write Hindi in its own script
+}  # fmt: skip
+_WEAK = {"ok", "okay", "sure", "right", "ji", "han", "theek", "hai", "fine", "alright", "जी"}  # yes in passing
+_FILLER = {
+    "please", "uh", "um", "er", "ah", "oh", "hmm", "hm", "well", "so", "thank", "thanks", "you", "and",
+    "sir", "madam", "maam",
+    "vaani", "it", "that", "this", "the", "my", "card", "one", "dispute", "block", "raise", "go", "ahead",
+    "karo", "kar", "dijiye", "just", "now", "i", "am", "im", "जी",
+}  # fmt: skip
+_REFUSAL = {
+    "no", "nope", "not", "never", "cannot", "cant", "dont", "didnt", "doesnt", "isnt", "wasnt", "arent", "werent",
+    "wont", "couldnt", "shouldnt", "wouldnt", "havent", "hasnt", "mustnt", "neednt", "aint", "unable", "refuse",
+    "hardly", "incorrect", "nahi", "nahin", "mat", "na", "wrong", "stop", "cancel", "wait", "galat",
+    "neither", "nor", "later", "नहीं", "नही", "ना", "मत", "गलत",
+}  # fmt: skip
+# question and auxiliary words: anywhere in a turn they make it unclear, unless inside a listed assent phrase
+# ("do it", "that is right"); speech to text often drops the "?" ("yes, is that the card", "yes do I")
+_AUXILIARY = {
+    "do",
+    "does",
+    "did",
+    "is",
+    "are",
+    "can",
+    "should",
+    "will",
+    "would",
+    "could",
+    "shall",
+    "may",
+    "was",
+    "were",
+}
+_QUESTION_START = {
+    "what", "should", "do", "does", "did", "will", "would", "how", "why", "can", "could", "is", "are", "when",
+    "where", "who", "which", "may", "shall",
+}  # fmt: skip
 FRUSTRATION = _words(
     "useless", "stupid", "idiot", "nonsense", "rubbish", "worst", "fed up", "waste of time", "not helping",
     "not listening", "bakwas", "bekaar", "pagal",
@@ -161,12 +201,38 @@ MONEY = re.compile(
 )
 
 
-def answer(text: str) -> str | None:
-    """yes, no or None (neither). Both present means no."""
-    text = text.replace("’", "'")
-    if NO.search(text) or NEGATION.search(text):
+def _assent(text: str, weak_is_yes: bool) -> str | None:
+    """yes (the whole turn assents), no (any negation or refusal word) or None (anything else, a question too)."""
+    plain = re.sub(r"['’`]", "", text.lower())
+    # Unicode-aware: Devanagari letters and their vowel signs stay in the word (\w alone drops the signs)
+    # (the danda signs, U+0964 and U+0965, are punctuation)
+    words = [w for w in re.split(r"[^\w\u0900-\u0963\u0966-\u097f]+", plain) if w]
+    if any(w in _REFUSAL for w in words):
         return "no"
-    return "yes" if YES.search(text) else None
+    if "?" in text or (words and words[0] in _QUESTION_START and " ".join(words[:2]) not in _ASSENT_PHRASES):
+        return None
+    joined = " " + " ".join(words) + " "
+    echoed = False
+    for phrase in _ASSENT_PHRASES:
+        if f" {phrase} " in joined:
+            joined, echoed = joined.replace(f" {phrase} ", " "), True
+    rest = joined.split()
+    if any(w in _AUXILIARY for w in rest):
+        return None
+    yes_words = _STRONG | (_WEAK if weak_is_yes else set())
+    if not all(w in yes_words or w in _WEAK or w in _FILLER for w in rest):
+        return None
+    return "yes" if echoed or any(w in yes_words for w in rest) else None
+
+
+def answer(text: str) -> str | None:
+    """The date read-back and offers: the spec 3.1 yes words, also "ok", "ji", "right", count as yes."""
+    return _assent(text, weak_is_yes=True)
+
+
+def write_answer(text: str) -> str | None:
+    """A block or a dispute: a word that only means yes is needed; "ok" or "ji" alone is asked again."""
+    return _assent(text, weak_is_yes=False)
 
 
 def dispute_cue(text: str) -> str | None:
@@ -189,22 +255,6 @@ def merchant_in(text: str, rows: list[dict]) -> str:
         if len(first) >= 3 and first in said:
             return t["merchant"]
     return ""
-
-
-# Words that say yes in passing ("ok", "ji", "right") are not enough for a bank write: on a block or a dispute
-# they get one "please say yes or no" (security review of the round 2 routing). A date read-back keeps the full list.
-STRONG_YES = _words(
-    "yes", "yeah", "yep", "yup", "haan", "haanji", "correct", "go ahead", "please do", "confirm", "do it",
-    "block it", "raise it",
-)  # fmt: skip
-
-
-def write_answer(text: str) -> str | None:
-    """answer() for a block or a dispute: a yes must carry a word that only means yes."""
-    ans = answer(text)
-    if ans == "yes" and not STRONG_YES.search(text.replace("’", "'")):
-        return None
-    return ans
 
 
 def guard(text: str) -> str | None:
