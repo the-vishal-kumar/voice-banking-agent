@@ -86,6 +86,12 @@ def _year(tk, i):
     return None
 
 
+def _year_near(tk, i):
+    """A year at tk[i], or one stray token later: speech to text can leave a fragment or a filler at a breath
+    ("the twelfth of April, nine. Nineteen ninety.")."""
+    return _year(tk, i) or _year(tk, i + 1)
+
+
 def _digit_run(tk):
     """Exactly eight digits in a row (digit words, "oh", digit groups) as a date, else None."""
     run = ""
@@ -107,9 +113,9 @@ def _with_month(tk, m):
     """(day, year) found around the month token at tk[m]; either may be None."""
     for i in (m - 2, m - 1):  # "twenty first of March", "twelfth of April"
         if i >= 0 and (d := _day(tk, i)) and d[1] == m:
-            return d[0], _year(tk, m + 1)
+            return d[0], _year_near(tk, m + 1)
     d = _day(tk, m + 1)  # "April twelfth 1990", "January 1 2000"
-    if d and (y := _year(tk, d[1])):
+    if d and (y := _year_near(tk, d[1])):
         return d[0], y
     if y := _year(tk, m + 1):  # "April nineteen ninety" (not read as day 19)
         return None, y

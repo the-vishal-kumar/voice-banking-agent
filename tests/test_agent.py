@@ -752,3 +752,40 @@ def test_half_a_date_waits_for_the_rest_while_the_caller_speaks(monkeypatch):
     with pytest.raises(StopResponse):
         run(vaani.on_user_turn_completed(None, msg))
     assert said[-1] == LINES["dob_year"]
+
+
+def test_finalise_only_in_quiet_at_most_once_a_second(monkeypatch):
+    """Speech-to-text is finalised while the line is quiet (never mid-word), about once a second."""
+    from types import SimpleNamespace
+
+    from livekit import rtc
+    from livekit.agents.voice.audio_recognition import _STTPipelineContextVar
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(agent_main.time, "monotonic", lambda: clock["t"])
+    flushes: list[float] = []
+    stream = SimpleNamespace(flush=lambda: flushes.append(clock["t"]))
+    _STTPipelineContextVar.set(SimpleNamespace(_recognize_stream=stream))
+    session = SimpleNamespace(user_state="listening")
+
+    def frame(level: int) -> rtc.AudioFrame:
+        import array
+
+        return rtc.AudioFrame(array.array("h", [level] * 160).tobytes(), 16000, 1, 160)  # 10 ms
+
+    # 1 s speech, 2 s quiet, 1 s speech (VAD says speaking), 0.5 s quiet
+    plan = [(8000, "speaking")] * 100 + [(50, "listening")] * 200 + [(8000, "speaking")] * 100
+    plan += [(50, "listening")] * 50
+
+    async def audio():
+        for level, state in plan:
+            session.user_state = state
+            yield frame(level)
+            clock["t"] += 0.01
+
+    async def run():
+        return [f async for f in agent_main._finalise_in_quiet(audio(), session)]
+
+    assert len(asyncio.run(run())) == len(plan)  # every frame passes through
+    # quiet from 1.0 s: finalise at 1.3 s and a second later; none during speech; again 0.3 s into the next quiet
+    assert [round(t, 1) for t in flushes] == [1.3, 2.3, 4.3]

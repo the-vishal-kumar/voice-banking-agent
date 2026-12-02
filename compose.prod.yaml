@@ -18,7 +18,7 @@ services:
       # LiveKit when certbot renews it
       - /etc/letsencrypt/live/voice-banking-agent:/etc/letsencrypt/live/voice-banking-agent:ro
       - /etc/letsencrypt/archive/voice-banking-agent:/etc/letsencrypt/archive/voice-banking-agent:ro
-    deploy: { resources: { limits: { memory: 88m } } }
+    deploy: { resources: { limits: { memory: 128m } } }
 
   alloy:
     networks:

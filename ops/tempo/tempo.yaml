@@ -20,7 +20,7 @@ storage:
 ingester:
   max_block_duration: 5m # cut blocks often: less trace data held in memory
 
-# A 4 GB box serves a few readers: fewer parallel query jobs, less memory per query.
+# A small box serves a few readers: fewer parallel query jobs, less memory per query.
 querier:
   max_concurrent_queries: 4
 query_frontend:

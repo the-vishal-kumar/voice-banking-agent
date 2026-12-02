@@ -27,6 +27,11 @@ CASES = [
     ("25/12/1985", full("1985-12-25")),
     ("04/25/1990", full("1990-04-25")),
     ("31/02/1990", full("1990-02-31")),
+    # one stray token where speech to text cut the sentence at a breath (seen live: the year then went unread)
+    ("My date of birth is the twelfth of April, nine. Nineteen ninety.", full("1990-04-12")),
+    ("the twelfth of April, um, nineteen ninety", full("1990-04-12")),
+    ("April twelfth, uh, 1990", full("1990-04-12")),
+    ("the twelfth of April, my son was born in 2015", partial("day", "month")),
     # month names
     ("first of January two thousand", full("2000-01-01")),
     ("the first of January, two thousand", full("2000-01-01")),

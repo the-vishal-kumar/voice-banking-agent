@@ -32,6 +32,7 @@ from livekit.agents import (
     function_tool,
 )
 from livekit.agents import llm as lk_llm
+from livekit.agents import stt as lk_stt
 from livekit.agents.telemetry import set_tracer_provider
 from livekit.plugins import deepgram, openai, silero
 from opentelemetry import trace
@@ -40,8 +41,8 @@ from opentelemetry.trace import Status, StatusCode
 from pydantic import Field
 
 from voice_banking_agent import telemetry
-from voice_banking_agent.agent import metrics, pricing
-from voice_banking_agent.agent.auth import Call
+from voice_banking_agent.agent import dates, metrics, pricing
+from voice_banking_agent.agent.auth import Call, State
 from voice_banking_agent.agent.bank import Bank
 from voice_banking_agent.agent.speech import LINES
 from voice_banking_agent.config import refuse_example_secrets
@@ -133,9 +134,77 @@ class Vaani(Agent):
             self.session.say(line)
         raise StopResponse
 
+    async def stt_node(self, audio, model_settings):
+        """Speech to text, with Deepgram's segments lined up on the caller's speech.
+
+        Deepgram finalises a live stream in windows of a few seconds counted from the last finalise, wherever they
+        fall. A window edge inside "the twelfth of April, nineteen ninety" split it in two and lost or cut the word
+        at the edge (replayed offline: 2 of 8 start offsets lost the year). A finalise while the line is quiet, at
+        most a second before the caller speaks, starts the window with the sentence.
+        """
+        async for ev in Agent.default.stt_node(self, _finalise_in_quiet(audio, self.session), model_settings):
+            if isinstance(ev, lk_stt.SpeechEvent) and ev.alternatives and ev.alternatives[0].text:
+                _log_date_parts(self.session, "stt " + ev.type.value, ev.alternatives[0].text)
+            yield ev
+
     def llm_node(self, chat_ctx, tools, model_settings):
         stream = Agent.default.llm_node(self, chat_ctx, tools, model_settings)
         return drop_text_on_tool_turns(stream, self.session.llm)
+
+
+QUIET_FINALISE_EVERY_S = 1.0  # at most this long between a finalise and the caller's first word
+QUIET_FOR_S = 0.3  # the line has been quiet this long, so a finalise never cuts a word
+QUIET_RATIO = 0.1  # quiet = peak under a tenth of the loudest peak heard on this call
+
+
+async def _finalise_in_quiet(audio, session):
+    """Pass the caller's audio through; while the line is quiet, ask the speech-to-text stream to finalise
+    about once a second, so its next segment starts with the caller's next sentence."""
+    # Known limit: the stream is reached through livekit-agents 1.9's private pipeline context; if that goes away
+    # this does nothing and segments fall where Deepgram puts them, as before.
+    from livekit.agents.voice.audio_recognition import _STTPipelineContextVar
+
+    loudest, quiet_since, last = 300, None, 0.0
+    async for frame in audio:
+        now = time.monotonic()
+        data = frame.data
+        peak = max(max(data), -min(data)) if len(data) else 0
+        loudest = max(loudest, peak)
+        quiet_since = (quiet_since or now) if peak < QUIET_RATIO * loudest else None
+        if (
+            quiet_since is not None
+            and now - quiet_since >= QUIET_FOR_S
+            and now - last >= QUIET_FINALISE_EVERY_S
+            and session.user_state != "speaking"
+        ):
+            stream = getattr(_STTPipelineContextVar.get(None), "_recognize_stream", None)
+            if stream is not None:
+                stream.flush()  # Deepgram: send what is buffered, then Finalize
+                last = now
+        yield frame
+
+
+def _log_date_parts(session, event: str, text: str, **extra) -> None:
+    """While the caller is unverified, which date parts a transcript carries and where the turn stands."""
+    call = session.userdata
+    if call.state is not State.UNVERIFIED:
+        return
+    dob, parts = dates.parse(text)
+    if event == "stt interim_transcript" and "year" not in parts:
+        return  # interims only matter here when they hold the year
+    telemetry.log(
+        log,
+        logging.INFO,
+        "transcript",
+        event=event,
+        parts=",".join(sorted(parts)),
+        complete=dob is not None,
+        chars=len(text),
+        turn=call.turn,
+        user=session.user_state,
+        agent=session.agent_state,
+        **extra,
+    )
 
 
 def _served_by(adapter) -> tuple[str, str]:
@@ -501,7 +570,10 @@ def prewarm(proc: JobProcess) -> None:
 
 server = AgentServer(
     setup_fnc=prewarm,
-    num_idle_processes=1,
+    # Two warm processes: livekit-agents 1.9 counts a call it accepted but has not started as
+    # load_threshold / num_idle_processes (0.7 with one), so with one it reported full until the first call
+    # was running and a second caller within ~3 s got no agent. With two, two calls can start at once.
+    num_idle_processes=2,
     # job processes share counters through files here; the worker serves the sum on :9464/metrics
     prometheus_port=9464,
     prometheus_multiproc_dir=METRICS_DIR,
@@ -553,6 +625,18 @@ async def entrypoint(ctx: JobContext) -> None:
         turn_handling={"turn_detection": "vad", "interruption": {"mode": "vad"}},
     )
     _watch_turns(session, vaani, counts)
+    session.on(
+        "user_input_transcribed",
+        lambda ev: ev.is_final and _log_date_parts(session, "session final", ev.transcript),
+    )
+    for which in ("user", "agent"):
+        session.on(
+            f"{which}_state_changed",
+            lambda ev, which=which: (
+                call.state is State.UNVERIFIED
+                and telemetry.log(log, logging.INFO, "state", who=which, state=ev.new_state, turn=call.turn)
+            ),
+        )
     session.on("close", lambda _ev: session_ref.setdefault("ended", time.monotonic()))
 
     line = await call.start(phone)

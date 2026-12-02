@@ -3,7 +3,7 @@
 Alert `vba-host-memory` (critical). Dashboard: [Infra, panel 2](http://localhost:3300/d/vba-infra?viewPanel=2).
 
 ## What it means
-Available memory is under 10 percent of the host total for 5 minutes. The 4 GB box has swap, so it will slow down before anything is killed. No data also fires.
+Available memory is under 10 percent of the host total for 5 minutes. The 8 GB box has swap, so it will slow down before anything is killed. No data also fires.
 
 ## First look
 - Ratio: `node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes`
