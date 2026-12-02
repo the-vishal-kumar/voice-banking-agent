@@ -274,7 +274,7 @@ Deepgram finalises a live stream in windows counted from the last finalise. A wi
 | `QUIET_RATIO` | 0.1 | quiet is a frame's RMS loudness under a tenth of the loudest heard on this call... |
 | `QUIET_FLOOR` | 300 | ...and never under 300 (about -40 dBFS), so line noise before the first word counts as quiet |
 
-It also requires the session not to think the caller is speaking. The stream is reached through livekit-agents 1.9's private `_STTPipelineContextVar`; if that goes away, nothing is finalised and segments fall where Deepgram puts them. Each finalise increments `Call.finalised`, which the `transcript` log lines carry. (The function's docstring and its test's name still say "about once a second"; the constant and the test's assertion are 0.5 s.)
+It also requires the session not to think the caller is speaking. The stream is reached through livekit-agents 1.9's private `_STTPipelineContextVar`; if that goes away, nothing is finalised and segments fall where Deepgram puts them. Each finalise increments `Call.finalised`, which the `transcript` log lines carry.
 
 ## 5. Core bank API
 

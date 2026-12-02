@@ -20,13 +20,15 @@ Check each side on its own, since the alert query merges them:
 4. Alloy is down, so both have no data.
 
 ## Fix
-- `docker compose ps livekit alloy`
-- `docker compose restart livekit`, then `docker compose restart agent` (the agent shares livekit's network). Locally the agent also comes back by itself: it exits after about 16 failed reconnects (about 2.5 minutes) and its restart policy starts it inside the new LiveKit container's network. The restart just makes it immediate.
-- Both missing: `docker compose restart alloy`.
-- Production: check the nginx and certificate for `lk.` host (cert-expiry.md).
+1. `docker compose ps -a livekit alloy agent`
+2. Bring LiveKit back: `docker compose restart livekit` (or `docker compose start livekit` if it was stopped).
+3. Locally, always follow with `docker compose restart agent`, then check `docker compose logs agent --since 1m | grep "registered worker"`. The agent shares LiveKit's network, so a new LiveKit container leaves it on a dead one. It gives up after 16 reconnects, about 2 min 15 s after the outage began, and Docker restarts it: if LiveKit is back by then it rejoins on its own (measured: a 60 s outage, registered again 76 s after LiveKit returned); if LiveKit is still down, the restart fails and the agent stays `exited` until step 3 (measured: a 3.5 min outage).
+4. Production: the agent has its own network and reaches LiveKit through nginx, so a new LiveKit container doesn't strand it (not drilled there). Still check: if `docker compose ps agent` shows it exited, or its log has no `registered worker` since LiveKit came back, `docker compose restart agent`. Check the nginx site and the certificate for the `lk.` host (cert-expiry.md).
+5. Both probe and scrape missing: `docker compose restart alloy`.
+6. Make a test call (`make e2e` locally) before closing the incident.
 
 ## Drill to reproduce
 ```
 docker compose stop livekit
 ```
-Expect Firing in about 2.5 minutes, up=0 on the LiveKit dashboard and the Kuma signalling monitor red. Clear with `docker compose start livekit` then `docker compose restart agent`.
+Expect Firing in about 2.5-3 minutes (2 min 47 s measured), up=0 on the LiveKit dashboard and the Kuma signalling monitor red. Clear with Fix steps 2, 3 and 6.

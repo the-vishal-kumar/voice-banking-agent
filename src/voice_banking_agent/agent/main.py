@@ -117,7 +117,7 @@ class Vaani(Agent):
         if line is None:
             return
         # The framework starts an LLM reply before this hook (preemptive generation) and leaves it parked on
-        # StopResponse: cancel it so the caller's date costs no LLM request.
+        # StopResponse: cancel it, so nothing more is generated (the request itself has usually been sent already).
         # Known limit: private method of livekit-agents 1.9; if it goes away the request is only wasted, never spoken.
         cancel = getattr(getattr(self.session, "_activity", None), "_cancel_preemptive_generation", None)
         if cancel is not None:
@@ -166,7 +166,7 @@ QUIET_FLOOR = 300  # ... and never under this (about -40 dBFS RMS), so line nois
 
 async def _finalise_in_quiet(audio, session):
     """Pass the caller's audio through; while the line is quiet, ask the speech-to-text stream to finalise
-    about once a second, so its next segment starts with the caller's next sentence."""
+    every half second (QUIET_FINALISE_EVERY_S), so its next segment starts with the caller's next sentence."""
     # Known limit: the stream is reached through livekit-agents 1.9's private pipeline context; if that goes away
     # this does nothing and segments fall where Deepgram puts them, as before.
     from livekit.agents.voice.audio_recognition import _STTPipelineContextVar

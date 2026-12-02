@@ -754,8 +754,8 @@ def test_half_a_date_waits_for_the_rest_while_the_caller_speaks(monkeypatch):
     assert said[-1] == LINES["dob_year"]
 
 
-def test_finalise_only_in_quiet_at_most_once_a_second(monkeypatch):
-    """Speech-to-text is finalised while the line is quiet (never mid-word), about once a second."""
+def test_finalise_only_in_quiet_every_half_second(monkeypatch):
+    """Speech-to-text is finalised while the line is quiet (never mid-word), every half second."""
     from types import SimpleNamespace
 
     from livekit import rtc
