@@ -262,17 +262,21 @@ def _bare(word: str) -> str:
     return re.sub(r"[^\wऀ-ॿ]", "", word.lower())
 
 
+_ASKING = _AUXILIARY | _QUESTION_START
+
+
 def unecho(text: str, heard: str) -> str:
     """The turn without its leading run of Vaani's own words: without headphones her question comes back through
     the caller's microphone and speech to text puts it before the answer ("Swiggy. Yes, please.", 2 Dec). Only the
-    longest run of consecutive words of what she actually played is taken off; the gate then judges the rest."""
+    longest run of consecutive words of what she actually played is taken off; the gate then judges the rest. A run
+    never takes a question or auxiliary word ("Is that correct", "Shall I go ahead" stay questions)."""
     said = [w for w in map(_bare, heard.split()) if w]
     tokens = text.split()
     words = [_bare(t) for t in tokens]
     run = 0
     for i in range(len(said)):
         n = 0
-        while n < len(words) and i + n < len(said) and words[n] == said[i + n]:
+        while n < len(words) and i + n < len(said) and words[n] == said[i + n] and words[n] not in _ASKING:
             n += 1
         run = max(run, n)
     return " ".join(tokens[run:])
@@ -701,7 +705,11 @@ class Call:
             return answer(t) if what == "dob" else write_answer(t, what)
 
         ans = judge(text)
-        if ans is None and heard:  # unclear only: taking Vaani's words off can never undo a no
+        # Unclear only, and only when the question was cut short (her echo can only hold what she played before the
+        # barge-in) and names one item: taking Vaani's words off can never undo a no, and "Swiggy, yes" never
+        # confirms a dispute on several spends.
+        cut = " ".join(self.ask_line.split()) not in " ".join((heard or "").split())
+        if ans is None and heard and cut and not (what == "dispute" and len(self.pending[1]) > 1):
             rest = unecho(text, heard)
             if not rest.strip(" .,!?") and not self._reasked:  # only her own words came back: ask again, once
                 self._reasked = True

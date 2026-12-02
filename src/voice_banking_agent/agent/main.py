@@ -401,6 +401,13 @@ class Vaani(Agent):
                     ev.alternatives[0].text,
                     finalised=self.session.userdata.finalised,
                 )
+                if self.session.userdata.pending is not None and ev.type != lk_stt.SpeechEventType.INTERIM_TRANSCRIPT:
+                    # what speech to text sent while a yes or no is awaited: its kind and length, never the words
+                    telemetry.log(
+                        log, logging.INFO, "transcript", event="stt " + ev.type.value,
+                        chars=len(ev.alternatives[0].text), agent=self.session.agent_state,
+                        finalised=self.session.userdata.finalised,
+                    )  # fmt: skip
             yield ev
 
     def llm_node(self, chat_ctx, tools, model_settings):

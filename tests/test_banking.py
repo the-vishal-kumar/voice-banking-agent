@@ -1935,10 +1935,65 @@ def test_polish_a_yes_over_the_offer_raises_the_dispute(cut, said):
     assert bank.count("dispute") == 1, (cut, said)
 
 
-def test_polish_the_echo_of_the_whole_offer_then_yes_raises_the_dispute():
+def test_polish_nothing_is_taken_off_after_the_whole_question_played():
     bank, c, line = _offered()
-    hear_over(c, "Shall I raise a dispute on it? Yes, please.", line)
-    assert bank.count("dispute") == 1
+    assert hear_over(c, "Swiggy. Yes, please.", line) == LINES["confirm_again"]
+    assert bank.count("dispute") == 0
+
+
+# Vaani's question words are never taken off: "Is that correct" or "Shall I go ahead" with the "?" dropped stay
+# questions, whether she was cut short or not (QA rounds 3 and 4 class, with heard text this time).
+ASKING_BACK = [
+    "Is that correct", "Is that ok", "is that fine", "Shall I go ahead", "Shall I confirm", "Shall I do it",
+    "shall I raise it", "is that right", "raise a dispute on it", "Please say yes or no",
+]  # fmt: skip
+
+
+def _cuts(line):
+    words = line.split()
+    return [" ".join(words[:n]) for n in range(1, len(words) + 1)]
+
+
+@pytest.mark.parametrize("said", [*NOT_A_YES, *ASKING_BACK])
+def test_polish_with_heard_text_nothing_but_an_assent_raises_a_dispute(said):
+    _, _, line = _offered()
+    for heard in _cuts(line):
+        bank, c, _ = _offered()
+        hear_over(c, said, heard)
+        hear_over(c, said, heard)
+        assert bank.count("dispute") == 0, (said, heard)
+
+
+@pytest.mark.parametrize("said", [*NOT_A_YES, *ASKING_BACK])
+def test_polish_with_heard_text_nothing_but_an_assent_blocks_a_card(said):
+    for n in (1, 3, 6, 10, 100):
+        bank = _block_bank()
+        c = Caller(bank)
+        line = c.tool(c.call.block_card("debit", None, "lost"))
+        heard = " ".join(line.split()[:n])
+        hear_over(c, said, heard)
+        hear_over(c, said, heard)
+        assert bank.count("block") == 0, (said, heard)
+
+
+@pytest.mark.parametrize("said", [*NOT_A_YES, *ASKING_BACK])
+def test_polish_with_heard_text_nothing_but_an_assent_sends_a_read_back(said):
+    if answer(said) == "yes":
+        pytest.skip("a spec yes word on the read-back")
+    for n in (1, 4, 8, 100):
+        bank, c, line = readback_after_a_miss(1)
+        hear_over(c, said, " ".join(line.split()[:n]))
+        assert bank.count("verify") == 1, (said, n)
+
+
+def test_polish_naming_one_spend_never_confirms_several():
+    bank = arjun()
+    c = Caller(bank)
+    line = c.tool(c.call.raise_dispute("", "unrecognised"))
+    assert len(c.call.pending[1]) == 3
+    for heard in ("I found three", " ".join(line.split()[:8])):
+        hear_over(c, "Quickgems, yes", heard)
+    assert bank.count("dispute") == 0
 
 
 @pytest.mark.parametrize(
