@@ -92,7 +92,7 @@ async def _speak(ctx: RunContext, tool: str, line_coro, args: dict | None = None
     if line:  # "" when this turn already ran a verify
         vaani: Vaani = ctx.session.current_agent
         vaani.templates.add(line)
-        ctx.session.say(line)  # not awaited: awaiting playout inside a tool can deadlock the turn
+        track_ask(call, line, ctx.session.say(line))  # not awaited: awaiting playout inside a tool can deadlock
     telemetry.log(log, logging.INFO, "tool", tool=tool, duration_ms=round((time.perf_counter() - start) * 1000, 1))
 
 
@@ -293,6 +293,21 @@ def bank_note(text: str, notes: dict) -> str | None:
     return None if out == said else out
 
 
+def track_ask(call: Call, line: str, handle) -> None:
+    """Keep the speech of the line that asks for a pending yes or no (also when it is asked again)."""
+    if call.pending is not None and call.ask_line and call.ask_line in line:
+        call.ask = handle
+
+
+def heard_ask(call: Call) -> str | None:
+    """How much of the pending question the caller heard: the text played before it ended or was cut ("" if none
+    of it was played), or None while not known (no speech kept, or still playing)."""
+    handle = call.ask
+    if call.pending is None or handle is None or not handle.done():
+        return None
+    return " ".join(i.text_content or "" for i in handle.chat_items if getattr(i, "role", None) == "assistant")
+
+
 def last_is_policy_search(chat_ctx) -> bool:
     """This request is the second pass after search_policy: the last item is that tool's output."""
     last = chat_ctx.items[-1] if chat_ctx.items else None
@@ -333,7 +348,7 @@ class Vaani(Agent):
         frustration cue. The LLM answers only what is left."""
         call: Call = self.session.userdata
         text = new_message.text_content or ""
-        line = await call.hear(text)
+        line = await call.hear(text, heard_ask(call))
         if (call.state is not State.VERIFIED and holds_dob(text)) or text in call.redact_texts:
             call.redact_texts.add(text)
             new_message.content = [DOB_PLACEHOLDER]  # history never keeps a date of birth
@@ -368,7 +383,7 @@ class Vaani(Agent):
     def _say(self, line: str) -> None:
         if line:
             self.templates.add(line)
-            self.session.say(line)
+            track_ask(self.session.userdata, line, self.session.say(line))
 
     async def stt_node(self, audio, model_settings):
         """Speech to text, with Deepgram's segments lined up on the caller's speech.

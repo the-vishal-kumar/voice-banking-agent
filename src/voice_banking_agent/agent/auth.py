@@ -258,6 +258,26 @@ def write_answer(text: str, action: str | None = None) -> str | None:
     return _assent(text, weak_is_yes=False, action=action)
 
 
+def _bare(word: str) -> str:
+    return re.sub(r"[^\wऀ-ॿ]", "", word.lower())
+
+
+def unecho(text: str, heard: str) -> str:
+    """The turn without its leading run of Vaani's own words: without headphones her question comes back through
+    the caller's microphone and speech to text puts it before the answer ("Swiggy. Yes, please.", 2 Dec). Only the
+    longest run of consecutive words of what she actually played is taken off; the gate then judges the rest."""
+    said = [w for w in map(_bare, heard.split()) if w]
+    tokens = text.split()
+    words = [_bare(t) for t in tokens]
+    run = 0
+    for i in range(len(said)):
+        n = 0
+        while n < len(words) and i + n < len(said) and words[n] == said[i + n]:
+            n += 1
+        run = max(run, n)
+    return " ".join(tokens[run:])
+
+
 def dispute_cue(text: str) -> str | None:
     """duplicate, unrecognised or None: a plain dispute request that code can route without the LLM."""
     text = text.replace("’", "'")
@@ -361,6 +381,9 @@ class Call:
         # pending confirmation: ("dob", iso) | ("block", card, reason) | ("dispute", [txn, ...], reason)
         self.pending: tuple | None = None
         self._unclear = 0  # turns in a row with neither yes nor no while something is pending
+        self.ask_line = ""  # the line that asked for the pending yes or no
+        self.ask = None  # its speech handle (set by main when it is said), to know how much of it was played
+        self._reasked = False  # asked again once already because a turn was only Vaani's own words
         self.aside: str | None = None  # a line to speak before the LLM answers this turn (a cancelled item)
         self.redact_texts: set[str] = set()  # caller turns holding date parts, heard while not verified
         self.redact_lines: set[str] = set()  # spoken lines that carry a heard date (mismatch, dob_confirm)
@@ -559,8 +582,14 @@ class Call:
         self._spoken = []  # the greeting is not a caller turn: it never counts for or against a failed turn
         return line
 
-    async def hear(self, text: str) -> str | None:
+    def _ask(self, pending: tuple, line: str) -> str:
+        self.pending, self._unclear = pending, 0
+        self.ask_line, self.ask, self._reasked = line, None, False
+        return line
+
+    async def hear(self, text: str, heard: str | None = None) -> str | None:
         """A caller's final transcript, before the LLM: the date path while UNVERIFIED, then a pending yes or no.
+        heard: how much of the pending question was played ("" none of it), or None when not known.
 
         Returns the line to speak ("" for nothing), or None when the LLM should answer.
         """
@@ -574,7 +603,10 @@ class Call:
             if line is not None:
                 return line
         if self.pending is not None:
-            return await self._hear_answer(text)
+            if heard == "":  # the caller spoke before any of the question was played: never a yes to it
+                self._confirm(self.pending[0], "early")
+                return self.ask_line  # asked again, nothing spent
+            return await self._hear_answer(text, heard)
         return None
 
     async def _hear_date(self, text: str) -> str | None:
@@ -622,11 +654,10 @@ class Call:
             return ""
         if not confirmed and self.attempts_left is not None and self.attempts_left <= CONFIRM_FROM_LEFT:
             # this date could cost the last attempts: read it back and send it only on a yes (M8)
-            self.pending, self._unclear = ("dob", dob), 0
             self._heard = []  # the next turn's "no" must not join this date and read as the same date again
             line = self._say("dob_confirm", heard_date=heard_date_words(dob))
             self.redact_lines.add(line)
-            return line
+            return self._ask(("dob", dob), line)
         self._dob_turn, self._checking = self.turn, dob  # before the await: a concurrent call sees them
         self._heard = []
         try:
@@ -663,9 +694,20 @@ class Call:
 
     # --- pending confirmations -----------------------------------------------------------------------------
 
-    async def _hear_answer(self, text: str) -> str | None:
+    async def _hear_answer(self, text: str, heard: str | None = None) -> str | None:
         what = self.pending[0]
-        ans = answer(text) if what == "dob" else write_answer(text, what)
+
+        def judge(t: str) -> str | None:
+            return answer(t) if what == "dob" else write_answer(t, what)
+
+        ans = judge(text)
+        if ans is None and heard:  # unclear only: taking Vaani's words off can never undo a no
+            rest = unecho(text, heard)
+            if not rest.strip(" .,!?") and not self._reasked:  # only her own words came back: ask again, once
+                self._reasked = True
+                self._confirm(what, "echo")
+                return self.ask_line
+            ans = judge(rest)
         if ans is None:
             self._confirm(what, "unclear")
             if self._unclear == 0:
@@ -800,8 +842,8 @@ class Call:
             cards_list = ", ".join(listed[:-1]) + f" and {listed[-1]}"
             return self._say("card_which", cards_list=cards_list)
         c = active[0]
-        self.pending, self._unclear = ("block", c, reason if reason in _BLOCK_REASONS else "lost"), 0
-        return self._say("card_confirm", kind=c["kind"], last4=digits_in_words(c["last4"]))
+        line = self._say("card_confirm", kind=c["kind"], last4=digits_in_words(c["last4"]))
+        return self._ask(("block", c, reason if reason in _BLOCK_REASONS else "lost"), line)
 
     def _already_blocked(self, kind: str, last4: str, blocked_at) -> str:
         when = date_words(_ist_date(blocked_at), _today()) if blocked_at else "earlier"
@@ -900,7 +942,6 @@ class Call:
         return row if row["amount"] < 0 else None
 
     def _ask_dispute(self, found: list[dict], reason: str) -> str:
-        self.pending, self._unclear = ("dispute", found, reason), 0
         if len(found) == 1:
             t = found[0]
             line = self._say(
@@ -916,7 +957,7 @@ class Call:
         self._note(
             line, f"[asked the caller to confirm a dispute on {number_words(n)} spend{'s' if n > 1 else ''}]", found
         )
-        return line
+        return self._ask(("dispute", found, reason), line)
 
     async def _dispute(self, found: list[dict], reason: str) -> str:
         new, existing = [], []

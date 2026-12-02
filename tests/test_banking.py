@@ -18,7 +18,18 @@ from prometheus_client import REGISTRY
 
 from voice_banking_agent.agent import dates, metrics
 from voice_banking_agent.agent import main as agent_main
-from voice_banking_agent.agent.auth import FAILED, IST, MAX_OFFERS, Call, State, answer, candidates, guard, write_answer
+from voice_banking_agent.agent.auth import (
+    FAILED,
+    IST,
+    MAX_OFFERS,
+    Call,
+    State,
+    answer,
+    candidates,
+    guard,
+    unecho,
+    write_answer,
+)
 from voice_banking_agent.agent.bank import BankError
 from voice_banking_agent.agent.main import DOB_PLACEHOLDER, READBACK_PLACEHOLDER, TOOLS
 from voice_banking_agent.agent.speech import (
@@ -1875,3 +1886,131 @@ def test_polish_an_auxiliary_first_or_before_its_subject_stays_unclear(said, act
 @pytest.mark.parametrize("said", ["I do not", "it is not", "uh huh, no", "that is incorrect"])
 def test_polish_a_negated_auxiliary_yes_is_a_no(said):
     assert write_answer(said, "dispute") == "no"
+
+
+# Polish (3 Dec): a yes said over Vaani's question. Without headphones her question comes back through the
+# caller's microphone and speech to text puts it before the answer ("Swiggy. Yes, please."): the run of her own
+# played words is taken off and the unchanged gate judges the rest. A caller who spoke before any of the question
+# was played is asked again; nothing is spent and nothing is written.
+def test_polish_unecho_takes_off_only_a_leading_run_of_vaanis_played_words():
+    played = "I found Swiggy, six hundred and"
+    assert unecho("Swiggy. Yes, please.", played) == "Yes, please."
+    assert unecho("Swiggy? Yes.", played) == "Yes."
+    assert unecho("six hundred. Yes", played) == "Yes"
+    assert unecho("Yes, please.", played) == "Yes, please."
+    assert unecho("Yes. Swiggy.", played) == "Yes. Swiggy."  # not leading: kept
+    assert unecho("Swiggy.", played) == ""
+    assert unecho("Swiggy. Yes, please.", "") == "Swiggy. Yes, please."
+
+
+def _offered():
+    bank = rohan()
+    c = Caller(bank)
+    line = run(c.call.route("Swiggy charged me twice"))
+    assert c.call.ask_line == line and "Shall I raise a dispute" in line
+    return bank, c, line
+
+
+def hear_over(c, text, heard):
+    line = run(c.call.hear(text, heard))
+    if line:
+        c.lines.append(line)
+    return line
+
+
+@pytest.mark.parametrize(
+    ("cut", "said"),
+    [
+        ("I", "Yes, please."),
+        ("I", "I. Yes, please."),
+        ("I found Swiggy,", "Swiggy. Yes, please."),
+        ("I found Swiggy,", "Swiggy? Yes."),
+        ("I found Swiggy, six hundred and", "I found Swiggy. Yes, please."),
+        ("I found Swiggy, six hundred and", "six hundred. Yes"),
+    ],
+)
+def test_polish_a_yes_over_the_offer_raises_the_dispute(cut, said):
+    bank, c, _ = _offered()
+    hear_over(c, said, cut)
+    assert bank.count("dispute") == 1, (cut, said)
+
+
+def test_polish_the_echo_of_the_whole_offer_then_yes_raises_the_dispute():
+    bank, c, line = _offered()
+    hear_over(c, "Shall I raise a dispute on it? Yes, please.", line)
+    assert bank.count("dispute") == 1
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Swiggy. Is that the card?", "Swiggy. Yes do I", "Swiggy. Yes, am I right", "Swiggy. Sure.", "Swiggy. Hmm."],
+)
+def test_polish_after_the_echo_the_gate_still_judges(said):
+    bank, c, _ = _offered()
+    assert hear_over(c, said, "I found Swiggy, six hundred") == LINES["confirm_again"]
+    assert bank.count("dispute") == 0
+
+
+@pytest.mark.parametrize("said", ["Swiggy. No.", "Swiggy. Don't.", "Swiggy, not that one."])
+def test_polish_a_no_after_the_echo_is_a_no(said):
+    bank, c, _ = _offered()
+    assert hear_over(c, said, "I found Swiggy, six hundred") == LINES["dispute_cancelled"]
+    assert bank.count("dispute") == 0
+
+
+def test_polish_a_yes_before_any_of_the_offer_was_played_asks_again():
+    bank, c, line = _offered()
+    assert hear_over(c, "Yes, please.", "") == line  # the same question again, nothing spent
+    assert bank.count("dispute") == 0 and c.call.pending is not None and c.call._unclear == 0
+    assert hear_over(c, "Yes, please.", "") == line  # still never heard: asked again, never a write
+    assert bank.count("dispute") == 0
+    hear_over(c, "Yes, please.", line)  # heard this time
+    assert bank.count("dispute") == 1
+
+
+def test_polish_a_turn_of_only_vaanis_words_asks_again_once():
+    bank, c, line = _offered()
+    assert hear_over(c, "Swiggy.", "I found Swiggy, six") == line
+    assert hear_over(c, "Swiggy.", "I found Swiggy, six") == LINES["confirm_again"]  # then the usual path
+    assert bank.count("dispute") == 0
+
+
+# a bare "Yes." is the caller's yes, as before: only a turn the gate finds unclear has her words taken off
+@pytest.mark.parametrize("echo", ["Please say yes.", "say yes", "Please say yes or", "Yes or no."])
+def test_polish_vaanis_own_yes_never_blocks_a_card(echo):
+    bank = _block_bank()
+    c = Caller(bank)
+    line = c.tool(c.call.block_card("debit", None, "lost"))
+    assert "Please say yes or no" in line
+    hear_over(c, echo, line)
+    hear_over(c, echo, line)
+    assert bank.count("block") == 0, echo
+
+
+@pytest.mark.parametrize("said", ["Yes.", "Yes please.", "yes it is"])
+def test_polish_a_plain_yes_after_the_whole_block_question_blocks_at_once(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    line = c.tool(c.call.block_card("debit", None, "lost"))
+    hear_over(c, said, line)
+    assert bank.count("block") == 1, said
+
+
+def test_polish_no_heard_text_keeps_the_old_path():
+    bank, c, _ = _offered()
+    assert hear_over(c, "Swiggy. Yes, please.", None) == LINES["confirm_again"]
+    assert bank.count("dispute") == 0
+
+
+def test_polish_heard_ask_reads_what_the_question_played():
+    call = SimpleNamespace(pending=("dispute",), ask=None)
+    assert agent_main.heard_ask(call) is None
+    msg = SimpleNamespace(role="assistant", text_content="I found")
+    call.ask = SimpleNamespace(done=lambda: False, chat_items=[msg])
+    assert agent_main.heard_ask(call) is None  # still playing
+    call.ask = SimpleNamespace(done=lambda: True, chat_items=[msg])
+    assert agent_main.heard_ask(call) == "I found"
+    call.ask = SimpleNamespace(done=lambda: True, chat_items=[])
+    assert agent_main.heard_ask(call) == ""  # cut before any of it played
+    call.pending = None
+    assert agent_main.heard_ask(call) is None
