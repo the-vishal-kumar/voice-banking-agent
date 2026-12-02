@@ -1,9 +1,9 @@
 """List prices, in one place. Estimates for dashboards, not a bill.
 
 Rates are copied from docs/COST.md section 2 (prices checked 1 Dec 2026). Change them there first, then here.
-OpenAI's cached-input rate is not in COST.md; $0.10 per M is OpenAI's published gpt-4.1-mini rate.
-gpt-6-luna (wired as an alternative fallback, OPENAI_MODEL=gpt-6-luna): $0.10 per M input, $0.01 cached, $0.50 output,
-from third-party price pages that agree; OpenAI's own page could not be confirmed (COST.md section 2).
+gpt-6-luna (the OpenAI fallback since 2 Dec): $0.10 per M input, $0.01 cached, $0.50 output, from third-party
+price pages that agree; OpenAI's own page could not be confirmed (COST.md section 2). gpt-4.1-mini (the fallback until
+2 Dec; OPENAI_MODEL=gpt-4.1-mini selects it): $0.10 per M is OpenAI's published cached-input rate.
 """
 
 import logging

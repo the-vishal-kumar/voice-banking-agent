@@ -24,7 +24,7 @@ STT_MODEL = "nova-3"
 TTS_MODEL = os.environ.get("TTS_VOICE", "aura-2-pandora-en")
 LLM_MODELS = {
     "groq": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
-    "openai": os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
+    "openai": os.environ.get("OPENAI_MODEL", "gpt-6-luna"),
 }
 
 turn = {

@@ -102,7 +102,7 @@ Text eval (uses real Groq and OpenAI credit): `make eval`. It runs 15 scenarios 
 
 If audio doesn't flow from the agent container on your machine, run the agent on the host instead: stop the container (`docker compose stop agent`) and run `make agent`.
 
-Optional settings in `.env`: `GROQ_MODEL` (default `openai/gpt-oss-120b`), `OPENAI_MODEL` (default `gpt-4.1-mini`), `TTS_VOICE` (default `aura-2-pandora-en`).
+Optional settings in `.env`: `GROQ_MODEL` (default `openai/gpt-oss-120b`), `OPENAI_MODEL` (default `gpt-6-luna`), `TTS_VOICE` (default `aura-2-pandora-en`).
 
 ## Demo callers
 

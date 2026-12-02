@@ -259,17 +259,38 @@ def is_readback(text: str, lines: set[str]) -> bool:
     return bool(said) and any(" ".join(line.split()).startswith(said) for line in lines)
 
 
-def bank_note(text: str, notes: dict[str, str]) -> str | None:
-    """The LLM's copy of a spoken line that carried merchant names or descriptions: its note, plus anything said
-    after it in the same reply (an offer of a colleague stays visible), or the note alone if it was cut short."""
+SHORT_LINE = 20  # a noted line this short is redacted from its first character
+CUT_SHORT = "[bank details read out; cut short]"  # a fragment that could belong to more than one noted line
+
+
+def bank_note(text: str, notes: dict) -> str | None:
+    """The LLM's copy of a spoken reply that carried merchant names or descriptions, or None if it carried none.
+
+    notes maps a spoken line to its note, or to (note, offset of the first bank-supplied field in the line). Each
+    noted line is replaced wherever it sits in the reply (longest first), so an aside before it or an offer after it
+    stays visible. A reply cut short by a barge-in ends in a fragment of a noted line: it fails closed, i.e. the
+    fragment is replaced once it reaches the bank text (always for a line of at most SHORT_LINE characters), and a
+    fragment that could belong to more than one noted line is replaced too."""
     said = " ".join(text.split())
-    for line, note in notes.items():
-        line = " ".join(line.split())
-        if said.startswith(line):
-            return f"{note}{said[len(line) :]}"
-        if said and line.startswith(said):
-            return note
-    return None
+    table = {" ".join(k.split()): (v if isinstance(v, tuple) else (v, 0)) for k, v in notes.items()}
+    out = said
+    for line in sorted(table, key=len, reverse=True):
+        if line in out:
+            out = out.replace(line, table[line][0])
+    for start in range(len(out)):  # the longest tail of the reply that is the start of a noted line
+        tail = out[start:]
+        owners = [line for line in table if line.startswith(tail) and line != tail]
+        if not owners:
+            continue
+        if len(owners) > 1:
+            if any(len(tail) > table[o][1] or len(o) <= SHORT_LINE for o in owners):
+                out = out[:start] + CUT_SHORT
+            break
+        note, at = table[owners[0]]
+        if len(tail) > at or len(owners[0]) <= SHORT_LINE:
+            out = out[:start] + note
+        break
+    return None if out == said else out
 
 
 def last_is_policy_search(chat_ctx) -> bool:
@@ -622,7 +643,7 @@ def _build_llm() -> lk_llm.LLM:
         "https://api.groq.com/openai/v1",
         os.environ.get("GROQ_API_KEY", ""),
     )
-    fallback = _openai_llm(os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"), None, os.environ.get("OPENAI_API_KEY", ""))
+    fallback = _openai_llm(os.environ.get("OPENAI_MODEL", "gpt-6-luna"), None, os.environ.get("OPENAI_API_KEY", ""))
     adapter = lk_llm.FallbackAdapter([groq, fallback])
 
     @adapter.on("llm_availability_changed")

@@ -65,7 +65,7 @@ flowchart LR
 | LiveKit | Media server: rooms, WebRTC, TURN | Container `livekit`, host network in production |
 | Agent | One job process per call: speech to text, LLM with nine tools, text to speech, the identity state machine, confirmations, guardrails, the policy search and the five-minute call cap | Container `agent` |
 | Deepgram | Nova-3 streaming speech to text (`en-IN`; `multi` after verification for Hindi and Hinglish callers) and Aura-2 text to speech (English only) | Hosted |
-| Groq, OpenAI | `openai/gpt-oss-120b` on Groq first, `gpt-4.1-mini` on OpenAI behind it. Groq's free key allows 200K tokens a day (about 30–36 calls), so on a busy demo day OpenAI answers most requests (COST.md section 3) | Hosted |
+| Groq, OpenAI | `openai/gpt-oss-120b` on Groq first, `gpt-6-luna` on OpenAI behind it (reasoning off; `gpt-4.1-mini` until 2 Dec). Groq's free key allows 200K tokens a day (about 30–36 calls), so on a busy demo day OpenAI answers most requests (COST.md section 3) | Hosted |
 | Core bank | Mock core-banking API: caller lookup, date-of-birth check with lockout, customer-bound sessions, accounts, transactions, cards, loans, tickets, fault injection | Container `corebank`, port 8100 |
 | Postgres | The seeded bank: 200 customers, about 43,000 transactions. Reseeded every day at 04:00 IST (section 4.1) | Container `db` |
 | Observability | Metrics, logs, traces, LLM spans, alerts, status page | Seven containers, see section 7.5 |

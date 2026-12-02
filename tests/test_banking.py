@@ -1552,10 +1552,14 @@ def test_n3_no_merchant_or_description_reaches_the_llm(monkeypatch):
 def test_n3_an_offer_after_a_bank_text_line_stays_visible():
     from voice_banking_agent.agent.main import bank_note
 
-    notes = {"Here are your last five transactions ... Swiggy.": "[read out the caller's last five transactions]"}
-    spoken = f"Here are your last five transactions ... Swiggy. {LINES['offer_human']}"
+    line = "Here are your last five transactions ... Swiggy."
+    notes = {line: ("[read out the caller's last five transactions]", line.index("Swiggy"))}
+    spoken = f"{line} {LINES['offer_human']}"
     assert bank_note(spoken, notes) == f"[read out the caller's last five transactions] {LINES['offer_human']}"
-    assert bank_note("Here are your last", notes) == "[read out the caller's last five transactions]"
+    assert bank_note("Here are your last five transactions ... Swi", notes) == (
+        "[read out the caller's last five transactions]"
+    )  # cut short after the bank text began
+    assert bank_note("Here are your last five", notes) is None  # cut short before any bank text: nothing to hide
     assert bank_note("Hello there", notes) is None
 
 
@@ -1580,3 +1584,86 @@ def test_b_no_preemptive_request_until_verified(monkeypatch):
     """Orchestrator (V8): the agent starts with preemptive generation off; it is turned on at VERIFIED."""
     vaani = agent_main.Vaani()
     assert vaani._turn_handling["preemptive_generation"] == {"enabled": False}
+
+
+# --- security review of 192e8ee ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["is the second one wrong?", "read the second one again", "the second one is wrong", "what is the first one"],
+)
+def test_review2_positional_follow_ups_need_a_dispute_phrase_and_no_question(text):
+    c = Caller(rohan())
+    c.tool(c.call.transactions("account"))
+    assert run(c.call.route(text)) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["dispute the second one", "the second one is not mine", "the last one is a wrong charge"]
+)
+def test_review2_positional_dispute_phrases_still_route(text):
+    c = Caller(rohan())
+    c.tool(c.call.transactions("account"))
+    assert run(c.call.route(text)).startswith("I found")
+
+
+def test_review2_a_merchant_line_after_an_aside_is_still_noted(monkeypatch):
+    requests = record_llm(monkeypatch)
+    c = Caller(rohan())
+    vaani, _ = vaani_for(monkeypatch, c.call)
+    confirm = run(c.call.route("Swiggy charged me twice"))
+    spoken = f"{LINES['card_kept']} {confirm}"  # an aside said first, as on_user_turn_completed does
+    ctx = chat(("user", "hmm"), ("assistant", spoken), ("user", "what else can you do"))
+    run(drain(vaani.llm_node(ctx, [], None)))
+    sent = " ".join(i.text_content or "" for i in requests[0].items if i.role == "assistant")
+    assert "swiggy" not in sent.lower()
+    assert sent.startswith(LINES["card_kept"]) and "[asked the caller to confirm a dispute on one spend]" in sent
+
+
+def test_review3_a_merchant_first_line_cut_after_the_merchant_is_redacted():
+    """Fail closed: a template that opens with the merchant leaks it from the first characters if cut short."""
+    from voice_banking_agent.agent.main import bank_note
+
+    line = "Swiggy, six hundred and forty-two rupees, on the thirtieth of November."
+    notes = {line: ("[a spend]", 0)}
+    assert bank_note("Swiggy,", notes) == "[a spend]"
+    assert bank_note("Swi", notes) == "[a spend]"
+    assert bank_note("Sw", notes) == "[a spend]"
+
+
+def test_review3_a_short_line_is_redacted_from_its_first_character():
+    from voice_banking_agent.agent.main import bank_note
+
+    notes = {"Swiggy, 642.": ("[a spend]", 99)}  # even with a wrong offset: at most 20 characters, always redacted
+    assert bank_note("Swig", notes) == "[a spend]"
+
+
+def test_review3_two_notes_with_a_shared_prefix():
+    from voice_banking_agent.agent.main import CUT_SHORT, bank_note
+
+    one = "I found Swiggy, six hundred and forty-two rupees, on the thirtieth of November."
+    many = "I found three card spends flagged as unusual: Quickgems, twelve thousand rupees."
+    notes = {one: ("[one]", one.index("Swiggy")), many: ("[many]", many.index("Quickgems"))}
+    assert bank_note("I found ", notes) is None  # shared prefix, before any bank text in either line
+    assert bank_note("I found Swi", notes) == "[one]"  # only one line can continue this way: its note
+    assert bank_note("I found three card spends", notes) is None  # still before the bank text of the only owner
+    assert bank_note(one, notes) == "[one]" and bank_note(many, notes) == "[many]"  # the longest whole line wins
+    both = {"Swiggy, 642.": ("[a]", 0), "Swiggy Instamart, 100.": ("[b]", 0)}
+    assert bank_note("Swiggy", both) == CUT_SHORT  # a prefix of both, inside bank text: redacted, no guess
+
+
+def test_review3_an_aside_then_a_cut_short_line():
+    from voice_banking_agent.agent.main import bank_note
+
+    line = "I found Swiggy, six hundred and forty-two rupees, on the thirtieth of November. Shall I raise a dispute?"
+    notes = {line: ("[asked to confirm a dispute]", line.index("Swiggy"))}
+    spoken = f"{LINES['card_kept']} I found Swigg"
+    assert bank_note(spoken, notes) == f"{LINES['card_kept']} [asked to confirm a dispute]"
+
+
+def test_review3_notes_carry_the_offset_of_the_first_merchant():
+    c = Caller(rohan())
+    tx = c.tool(c.call.transactions("account"))
+    note, at = c.call.notes[tx]
+    assert tx[at:].startswith("Swiggy") and "Swiggy" not in tx[:at]

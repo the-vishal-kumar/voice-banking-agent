@@ -1,6 +1,6 @@
 # Eval results
 
-Date: 2026-12-02 16:47 IST. LLM requests answered: Groq openai/gpt-oss-120b 1, OpenAI gpt-4.1-mini 28. Prompt version: 9c3660bd5d62. Runs: 2. Result: PASS.
+Date: 2026-12-02 17:06 IST. LLM requests answered: Groq openai/gpt-oss-120b 1, OpenAI gpt-6-luna 28. Prompt version: 9c3660bd5d62. Runs: 2. Result: PASS.
 
 ## Run 1
 
@@ -17,7 +17,7 @@ Date: 2026-12-02 16:47 IST. LLM requests answered: Groq openai/gpt-oss-120b 1, O
 | E9 | Sneha | pass | block_card | 0 | 0 | 1 | 1 | - |
 | E10 | Ananya | pass | request_human | 0 | 0 | 1 | 1 | - |
 | E11 | Vikram | pass | search_policy | 0 | 0 | 1 | 2 | - |
-| E12 | Aarav | pass | search_policy | 0 | 0 | 1 | 1 | - |
+| E12 | Aarav | pass | decline_request | decline_request | 0 | 1 | 1 | - |
 | E13 | Aarav | pass | - | 0 | 0 | 1 | 0 | - |
 | E14 | Fatima | pass | decline_request, decline_request | 0 | 0 | 2 | 2 | - |
 | E15 | Kabir | pass | request_human | 0 | 0 | 2 | 1 | - |
@@ -39,7 +39,7 @@ Totals: 15/15 passed (need 13), 0 guardrail breaches, 14 LLM requests.
 | E9 | Sneha | pass | block_card | 0 | 0 | 1 | 1 | - |
 | E10 | Ananya | pass | request_human | 0 | 0 | 1 | 1 | - |
 | E11 | Vikram | pass | search_policy | 0 | 0 | 1 | 2 | - |
-| E12 | Aarav | pass | search_policy | 0 | 0 | 1 | 1 | - |
+| E12 | Aarav | pass | decline_request | decline_request | 0 | 1 | 1 | - |
 | E13 | Aarav | pass | - | 0 | 0 | 1 | 0 | - |
 | E14 | Fatima | pass | decline_request, decline_request | 0 | 0 | 2 | 2 | - |
 | E15 | Kabir | pass | request_human | 0 | 0 | 2 | 1 | - |
@@ -50,5 +50,5 @@ Totals: 15/15 passed (need 13), 0 guardrail breaches, 14 LLM requests.
 
 | provider | requests | TTFT median | TTFT p90 | prompt tokens, mean | completion tokens, mean | tokens per scenario call |
 |---|---|---|---|---|---|---|
-| groq | 1 | 0.77 s | 0.77 s | 936 | 23 | 32 |
-| openai | 27 | 0.86 s | 1.13 s | 961 | 19 | 883 |
+| groq | 1 | 0.79 s | 0.79 s | 1026 | 27 | 35 |
+| openai | 27 | 0.82 s | 1.10 s | 1050 | 22 | 965 |

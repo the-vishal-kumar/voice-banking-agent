@@ -151,7 +151,7 @@ POSITION = {
     "last": -1,
 }  # fmt: skip
 _POSITION = re.compile(r"\b(" + "|".join(POSITION) + r")\b", re.I)
-ASK_DISPUTE = _words("dispute", "raise a dispute", "not mine", "don't recognise", "don't recognize", "wrong")
+ASK_DISPUTE = _words("dispute", "not mine", "don't recognise", "don't recognize", "wrong charge")  # not a bare "wrong"
 CHARGE = _words(
     "charged", "charge", "charges", "debited", "deducted", "paid", "spend", "spends", "spent", "transaction",
     "transactions", "payment", "kaat", "kaata", "kaate", "kat", "paise", "money",
@@ -296,7 +296,9 @@ class Call:
         self.faq_result: faq.Result | None = None  # the last search, for its span
         self.listed: list[dict] = []  # the transactions last read out, in order, for "dispute the second one"
         # spoken line -> the note the LLM sees instead: lines with merchant names or descriptions (spec 5, QA N3)
-        self.notes: dict[str, str] = {}
+        # (the note, and the offset in the line where the first bank-supplied field starts: a reply cut short
+        # before that offset carries no bank text)
+        self.notes: dict[str, tuple[str, int]] = {}
         self.intents: list[str] = []  # intents asked about, in order
         self.done: list[str] = []  # result phrases for the handoff summary
         self.last: tuple[str, str] | None = None  # (intent, result) of the last tool, for its span
@@ -696,7 +698,7 @@ class Call:
         ]
         line = " ".join(parts)
         # merchants and descriptions are bank text: the LLM's copy of the history gets this note instead (N3)
-        self.notes[line] = f"[read out the caller's last {number_words(len(rows))} transactions]"
+        self._note(line, f"[read out the caller's last {number_words(len(rows))} transactions]", self.listed)
         return line
 
     async def block_card(self, card: str = "any", last4: str | None = None, reason: str = "lost") -> str:
@@ -802,11 +804,21 @@ class Call:
         self.last = ("dispute", "pending")
         return self._ask_dispute(found, reason)
 
+    def _note(self, line: str, note: str, rows: list[dict]) -> None:
+        """Register a spoken line that carries merchant names, with the offset of the first one (0 if not found:
+        fail closed, any fragment of the line is then redacted)."""
+        at = [line.find(t["merchant"]) for t in rows if t.get("merchant")]
+        at = [i for i in at if i >= 0]
+        self.notes[line] = (note, min(at) if len(at) == len([t for t in rows if t.get("merchant")]) and at else 0)
+
     def _picked(self, text: str) -> dict | None:
         """A follow-up such as "dispute the second one": the spend at that place in the list Vaani last read out
         (decided by the orchestrator, 2 Dec), so the LLM never needs a merchant name. Only a debit can be disputed."""
+        text = text.replace("’", "'")
         m = _POSITION.search(text)
-        if not self.listed or m is None or not ASK_DISPUTE.search(text.replace("’", "'")):
+        if not self.listed or m is None or not ASK_DISPUTE.search(text):
+            return None
+        if READING.search(text) or QUESTION.search(text) or TOPIC.search(text):  # the same bar as dispute_cue
             return None
         i = POSITION[m.group(1).lower()]
         if i >= len(self.listed):
@@ -828,7 +840,9 @@ class Call:
             items = "; ".join(f"{t['merchant']}, {rupees_in_words(abs(t['amount']))}" for t in found)
             line = self._say("dispute_confirm_many", count=number_words(len(found)), items=items)
         n = len(found)
-        self.notes[line] = f"[asked the caller to confirm a dispute on {number_words(n)} spend{'s' if n > 1 else ''}]"
+        self._note(
+            line, f"[asked the caller to confirm a dispute on {number_words(n)} spend{'s' if n > 1 else ''}]", found
+        )
         return line
 
     async def _dispute(self, found: list[dict], reason: str) -> str:

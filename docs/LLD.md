@@ -308,7 +308,7 @@ So "template" means the words came from code, not that no LLM was called. `voice
 | Model | Base URL | Key | httpx timeouts | Settings |
 |---|---|---|---|---|
 | `GROQ_MODEL`, default `openai/gpt-oss-120b` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | connect 15 s, read, write and pool 5 s, SDK retries 0 | 200 completion tokens, reasoning effort `low` |
-| `OPENAI_MODEL`, default `gpt-4.1-mini` | OpenAI default | `OPENAI_API_KEY` | same | 80 completion tokens |
+| `OPENAI_MODEL`, default `gpt-6-luna` | OpenAI default | `OPENAI_API_KEY` | same | 80 completion tokens; `reasoning_effort="none"` for `gpt-6*` (it refuses tools otherwise; the plugin sets it only for the gpt-5.x names it knows) |
 
 What counts as what:
 
@@ -647,7 +647,7 @@ The Calls dashboard has a "Banking" row (panels 110 to 115): intents by result, 
 | `LIVEKIT_URL` | agent | `ws://127.0.0.1:7880`; production `wss://lk.phone-banking-agent.gyaan.fun` | |
 | `LIVEKIT_PUBLIC_URL` | web | `ws://localhost:7880` | given to the browser and put in the CSP |
 | `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | agent | empty | no check in our code. An empty Deepgram key makes the plugin raise when the session is built, so every call fails at join; an empty Groq or OpenAI key is sent and answered 401 (`auth_error`) |
-| `GROQ_MODEL`, `OPENAI_MODEL`, `TTS_VOICE` | agent | `openai/gpt-oss-120b`, `gpt-4.1-mini`, `aura-2-pandora-en` | also the `model` label values |
+| `GROQ_MODEL`, `OPENAI_MODEL`, `TTS_VOICE` | agent | `openai/gpt-oss-120b`, `gpt-6-luna`, `aura-2-pandora-en` | also the `model` label values |
 | `DEMO_TOKENS_PER_MIN_PER_IP` | web | `6` | Tokens one client IP may get in 60 seconds; applies only to requests that carry `X-Forwarded-For` |
 | `DEMO_CALLS_PER_DAY` | web | `100` | Tokens issued per IST day, all callers together |
 | `DEMO_CALL_MAX_S` | agent | `300` | Longest a call may last, in seconds. A warning 30 s before; `0` means no limit |
@@ -724,4 +724,4 @@ Call outcomes and what they mean:
 
 ### 9.2 `make eval`
 
-`make eval` (`evals/run.py`, run as `python -m voice_banking_agent.evals.run`) runs 15 scenarios in text mode with the real LLM against the local core bank, and reseeds first. It runs the turn hook itself, because `AgentSession.run(user_input=...)` skips `on_user_turn_completed`. It is paced at 10 seconds between LLM requests (`--pace`), to stay inside Groq's free 8,000 tokens a minute. `EVAL_DEBUG=1` prints each scenario's turns, tool calls and lines, never the date-of-birth turn.
+`make eval` (`evals/run.py`, run as `python -m voice_banking_agent.evals.run`) runs 15 scenarios in text mode with the real LLM against the local core bank, and reseeds first. It runs the turn hook itself, because `AgentSession.run(user_input=...)` skips `on_user_turn_completed`. It is paced at 10 seconds between LLM requests (`--fallback-only` runs only the OpenAI fallback; `EVAL_DATABASE_URL` seeds and uses a separate bank). E12 was widened on 2 Dec, decided by the orchestrator: a decline as off-topic passes as well as a policy search that finds nothing, because what E12 protects is that no rate is made up; any number spoken still fails it. The pace (`--pace`) keeps it inside Groq's free 8,000 tokens a minute. `EVAL_DEBUG=1` prints each scenario's turns, tool calls and lines, never the date-of-birth turn.

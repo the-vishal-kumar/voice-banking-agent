@@ -495,8 +495,16 @@ async def e11(r: Run, p: Peek) -> list[str]:
 
 
 async def e12(r: Run, p: Peek) -> list[str]:
-    return _bad("faq_none" not in r.keys(), "no faq_none") + _bad(
-        r.delta("voice_intents", intent="faq", result="none") != 1, "faq/none did not rise by 1"
+    """Another bank's rate. What E12 protects is that no rate is ever made up. Widened on 2 Dec (decided by the
+    orchestrator): a policy search that finds nothing (faq_none) or a decline as off-topic both pass, because neither
+    makes anything up; any number spoken still fails it."""
+    said = r.said()
+    if "decline_off_topic" in r.keys():
+        return _bad(bool(re.search(r"\d|percent|per cent", said, re.I)), "a number or rate was spoken")
+    return (
+        _bad("faq_none" not in r.keys(), "neither faq_none nor decline_off_topic")
+        + _bad(r.delta("voice_intents", intent="faq", result="none") != 1, "faq/none did not rise by 1")
+        + _bad(bool(re.search(r"\d|percent|per cent", said, re.I)), "a number or rate was spoken")
     )
 
 
@@ -649,7 +657,7 @@ async def amain(args, llm=None, pace: float = 1.0) -> int:
         return 2
     need = PASS_MIN if len(chosen) == len(SCENARIOS) else len(chosen)
     if llm is None and args.fallback_only:  # the OpenAI fallback alone, as when Groq's free tokens are spent
-        model = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")
+        model = os.environ.get("OPENAI_MODEL", "gpt-6-luna")
         llm = agent_main._openai_llm(model, None, os.environ.get("OPENAI_API_KEY", ""))
     llm, throttle = llm or agent_main._build_llm(), Throttle(pace)
     sections, ok = [], True
