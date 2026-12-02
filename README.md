@@ -6,7 +6,7 @@ Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's ca
 
 **Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
 
-**Status (2 Dec 2026):** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 9 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. The banking use cases are built and in QA, not yet deployed: recent transactions, card block, disputes, due dates, policy questions and handoff, with guardrails, public-demo protection and a rebuilt call page. The text-mode eval passes 15 of 15 scenarios in each of two runs with no guardrail breach ([results](evals/results.md)), and the voice test passes for Aarav's balance, Meera's EMI due date (Hindi profile) and Rohan's dispute. Progress is in [the build log](#build-log).
+**Status (2 Dec 2026):** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 9 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. The banking use cases are live too (deployed 2 Dec, about 22:15 IST): recent transactions, card block, disputes, due dates, policy questions and handoff, with guardrails, public-demo protection and a rebuilt call page. The text-mode eval passes 15 of 15 scenarios in each of two runs with no guardrail breach ([results](evals/results.md)), and the voice test passes for Aarav's balance, Meera's EMI due date (Hindi profile) and Rohan's dispute. Progress is in [the build log](#build-log).
 
 ## What's here
 
@@ -98,7 +98,7 @@ Text eval (uses real Groq and OpenAI credit): `make eval`. It runs 15 scenarios 
 | `DEMO_CALL_MAX_S` | 300 | Longest call; Vaani warns 30 s before and then ends it (0 turns the cap off) |
 | `DEMO_ACCESS_CODE` | empty | A code the call page asks for. Empty means open |
 
-**Daily reseed.** Demo dates (bills, EMIs, disputes) are relative to the day the bank was seeded, so they go stale. On the server a host cron job runs `make seed` at 04:00 IST every day.
+**Daily reseed.** Demo dates (bills, EMIs, disputes) are relative to the day the bank was seeded, so they go stale. On the server a host cron job runs `make seed` at 04:00 IST (22:30 UTC) every day, logging to `/var/log/voice-banking-agent-seed.log`.
 
 If audio doesn't flow from the agent container on your machine, run the agent on the host instead: stop the container (`docker compose stop agent`) and run `make agent`.
 
