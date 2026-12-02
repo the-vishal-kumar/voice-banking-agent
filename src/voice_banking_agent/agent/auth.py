@@ -102,9 +102,10 @@ def _words(*phrases: str) -> re.Pattern:
 # negation or refusal word makes it a no. Anything else is unclear: confirm_again once, then cancel.
 _ASSENT_PHRASES = (
     "go ahead", "please do", "do it", "thats right", "that is right", "yes please",
-    "of course", "kar do", "kar dijiye", "ji haan", "haan ji", "i am", "i am sure",
+    "of course", "kar do", "kar dijiye", "ji haan", "haan ji", "yes i am", "i am sure",
     # plain yeses with an auxiliary (polish, 3 Dec): "yes I do", "yes it is correct", "uh huh"
-    "i do", "it is", "yes it is", "that is correct", "uh huh", "mm hmm",
+    "yes i do", "yes it is", "yeah i do", "yeah it is", "that is correct", "thats correct", "its correct",
+    "uh huh", "mm hmm", "mhm", "mhmm",
 )  # fmt: skip
 # an action's own echo confirms only that action: "yes, block my card" never confirms a pending dispute
 _ECHO = {
@@ -263,14 +264,18 @@ def _bare(word: str) -> str:
 
 
 _ASKING = _AUXILIARY | _QUESTION_START
+_GATE_WORDS = (
+    _STRONG | _WEAK | _FILLER | {w for ws, _ in _ECHO.values() for w in ws}
+    | {w for p in (*_ASSENT_PHRASES, *(p for _, ps in _ECHO.values() for p in ps)) for w in p.split()}
+)  # fmt: skip
 
 
-def unecho(text: str, heard: str) -> str:
+def unecho(text: str, line: str) -> str:
     """The turn without its leading run of Vaani's own words: without headphones her question comes back through
     the caller's microphone and speech to text puts it before the answer ("Swiggy. Yes, please.", 2 Dec). Only the
-    longest run of consecutive words of what she actually played is taken off; the gate then judges the rest. A run
-    never takes a question or auxiliary word ("Is that correct", "Shall I go ahead" stay questions)."""
-    said = [w for w in map(_bare, heard.split()) if w]
+    longest run of consecutive words of her line is taken off; the gate then judges the rest. A run never takes a
+    question or auxiliary word ("Is that correct", "Shall I go ahead" stay questions), and a lone yes word is kept."""
+    said = [w for w in map(_bare, line.split()) if w]
     tokens = text.split()
     words = [_bare(t) for t in tokens]
     run = 0
@@ -279,6 +284,8 @@ def unecho(text: str, heard: str) -> str:
         while n < len(words) and i + n < len(said) and words[n] == said[i + n] and words[n] not in _ASKING:
             n += 1
         run = max(run, n)
+    if run == 1 and words[0] in _GATE_WORDS:  # one word the gate knows ("Yes.", "raise it") is the caller's
+        run = 0
     return " ".join(tokens[run:])
 
 
@@ -602,15 +609,19 @@ class Call:
         self.faq_sources = None  # a search answered (or abandoned) in an earlier turn
         if self.offered and self.turn == self._offer_turn + 1 and answer(text) == "no":
             self.failed = 0  # a declined offer resets the failure count; the LLM still answers
+        if (
+            self.pending is not None
+            and heard == ""
+            and (self.pending[0] != "dob" or dates.parse(text)[0] in (None, self.pending[1]))
+        ):  # the caller spoke before any of the question was played: never a yes to it
+            self._confirm(self.pending[0], "early")
+            return self.ask_line  # asked again, nothing spent
         if self.state is State.UNVERIFIED:
             line = await self._hear_date(text)
             if line is not None:
                 return line
         if self.pending is not None:
-            if heard == "":  # the caller spoke before any of the question was played: never a yes to it
-                self._confirm(self.pending[0], "early")
-                return self.ask_line  # asked again, nothing spent
-            return await self._hear_answer(text, heard)
+            return await self._hear_answer(text)
         return None
 
     async def _hear_date(self, text: str) -> str | None:
@@ -628,7 +639,11 @@ class Call:
         )
         if dob is not None:
             if self.pending and self.pending[0] == "dob":
-                if dob == self.pending[1]:  # the same date said again reads as a yes
+                if dob == self.pending[1]:  # the same date said again reads as a yes ...
+                    if answer(text) == "no" or dates.parse(unecho(text, self.ask_line))[0] != dob:
+                        # ... unless the turn refuses ("... I cannot confirm that"), or the date was only her own
+                        # read-back coming back through the caller's microphone: judged as any other answer
+                        return await self._hear_answer(text)
                     return await self._hear_answer("yes")
                 self.pending, self._unclear = None, 0  # a different date replaces the pending one, no attempt
             return await self.verify_dob(dob)
@@ -698,24 +713,27 @@ class Call:
 
     # --- pending confirmations -----------------------------------------------------------------------------
 
-    async def _hear_answer(self, text: str, heard: str | None = None) -> str | None:
+    async def _hear_answer(self, text: str) -> str | None:
         what = self.pending[0]
 
         def judge(t: str) -> str | None:
             return answer(t) if what == "dob" else write_answer(t, what)
 
+        # Her own words are never the yes (QA polish round): a leading echo of the question is taken off before the
+        # gate, matched against the whole line (the played text livekit reports is an estimate and can trail the
+        # echo). A refusal or a "?" anywhere in the turn still wins, so taking words off never undoes a no; the run
+        # never takes a question word; and a dispute on several spends keeps every word ("Quickgems, yes").
         ans = judge(text)
-        # Unclear only, and only when the question was cut short (her echo can only hold what she played before the
-        # barge-in) and names one item: taking Vaani's words off can never undo a no, and "Swiggy, yes" never
-        # confirms a dispute on several spends.
-        cut = " ".join(self.ask_line.split()) not in " ".join((heard or "").split())
-        if ans is None and heard and cut and not (what == "dispute" and len(self.pending[1]) > 1):
-            rest = unecho(text, heard)
-            if not rest.strip(" .,!?") and not self._reasked:  # only her own words came back: ask again, once
-                self._reasked = True
-                self._confirm(what, "echo")
-                return self.ask_line
-            ans = judge(rest)
+        if ans != "no" and "?" not in text and not (what == "dispute" and len(self.pending[1]) > 1):
+            rest = unecho(text, self.ask_line)
+            if not rest.strip(" .,!?"):  # only her own words came back
+                if not self._reasked:
+                    self._reasked = True
+                    self._confirm(what, "echo")
+                    return self.ask_line  # asked again, once
+                ans = None
+            else:
+                ans = judge(rest)
         if ans is None:
             self._confirm(what, "unclear")
             if self._unclear == 0:

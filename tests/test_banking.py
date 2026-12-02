@@ -1861,7 +1861,7 @@ def test_n1c_a_softening_na_never_turns_a_no_into_yes(said):
     "said",
     [
         "yes I do", "yes it is", "yes I am", "uh huh", "Uh-huh.", "mm hmm", "yes it is correct", "that is correct",
-        "I do",
+        "That's correct.", "Yes, that's correct", "It's correct", "Mhm", "Mhmm.",
     ],
 )  # fmt: skip
 @pytest.mark.parametrize("action", ["block", "dispute"])
@@ -1875,6 +1875,9 @@ def test_polish_plain_yeses_with_an_auxiliary_write(said, action):
     [
         "yes, is that the card", "yes do I", "yes am I right", "is it done", "it is?", "yes do I do it",
         "yes it is it", "yes is that right", "is it", "do I", "uh huh?", "yes, does it", "I do?",
+        # QA polish round: bare "it is" and "i do" are no longer phrases; "it is okay" can mean "no need"
+        "I do", "it is", "it is ok", "It is fine", "It is okay", "it is my card right", "mhm?",
+        "I am fine", "I am okay",
     ],
 )  # fmt: skip
 @pytest.mark.parametrize("action", ["block", "dispute"])
@@ -1924,7 +1927,6 @@ def hear_over(c, text, heard):
         ("I", "Yes, please."),
         ("I", "I. Yes, please."),
         ("I found Swiggy,", "Swiggy. Yes, please."),
-        ("I found Swiggy,", "Swiggy? Yes."),
         ("I found Swiggy, six hundred and", "I found Swiggy. Yes, please."),
         ("I found Swiggy, six hundred and", "six hundred. Yes"),
     ],
@@ -1935,9 +1937,16 @@ def test_polish_a_yes_over_the_offer_raises_the_dispute(cut, said):
     assert bank.count("dispute") == 1, (cut, said)
 
 
-def test_polish_nothing_is_taken_off_after_the_whole_question_played():
+@pytest.mark.parametrize("heard", ["I found Swiggy,", None, "whole"])
+def test_polish_her_echo_is_taken_off_whatever_was_reported_played(heard):
     bank, c, line = _offered()
-    assert hear_over(c, "Swiggy. Yes, please.", line) == LINES["confirm_again"]
+    hear_over(c, "Swiggy. Yes, please.", line if heard == "whole" else heard)
+    assert bank.count("dispute") == 1
+
+
+def test_polish_a_question_mark_anywhere_wins():
+    bank, c, _ = _offered()
+    assert hear_over(c, "Swiggy? Yes.", "I found Swiggy,") == LINES["confirm_again"]
     assert bank.count("dispute") == 0
 
 
@@ -2051,10 +2060,99 @@ def test_polish_a_plain_yes_after_the_whole_block_question_blocks_at_once(said):
     assert bank.count("block") == 1, said
 
 
-def test_polish_no_heard_text_keeps_the_old_path():
-    bank, c, _ = _offered()
-    assert hear_over(c, "Swiggy. Yes, please.", None) == LINES["confirm_again"]
-    assert bank.count("dispute") == 0
+# QA polish round, MUST 1: the reported played text is an estimate and can trail the echo by a word or two, so the
+# echo is matched against her whole line. Every cut, with her echo running 0, 1 or 2 words past it, alone or with
+# a NOT_A_YES tail, writes nothing.
+def _echo_turns(line):
+    words = line.split()
+    for n in range(1, len(words) + 1):
+        for j in range(n):
+            for extra in (0, 1, 2):
+                echo = " ".join(words[j : n + extra])
+                if write_answer(echo, None) == "yes" and len(echo.split()) == 1:
+                    continue  # one yes word ("yes", "confirm"): the same as the caller's own reply, see dev.md
+                for tail in ("", " hmm", " okay", *(f" {t}" for t in NOT_A_YES[:12])):
+                    yield " ".join(words[:n]), echo + tail
+
+
+def test_polish_her_echo_past_the_played_estimate_never_blocks_a_card():
+    bank = _block_bank()
+    line = Caller(bank).tool(Caller(_block_bank()).call.block_card("debit", None, "lost"))
+    writes = []
+    for heard, said in _echo_turns(line):
+        bank = _block_bank()
+        c = Caller(bank)
+        c.tool(c.call.block_card("debit", None, "lost"))
+        hear_over(c, said, heard)
+        hear_over(c, said, heard)
+        if bank.count("block"):
+            writes.append((heard, said))
+    assert not writes, writes[:10]
+
+
+def test_polish_her_echo_past_the_played_estimate_never_raises_a_dispute():
+    _, _, line = _offered()
+    writes = []
+    for heard, said in _echo_turns(line):
+        bank, c, _ = _offered()
+        hear_over(c, said, heard)
+        hear_over(c, said, heard)
+        if bank.count("dispute"):
+            writes.append((heard, said))
+    assert not writes, writes[:10]
+
+
+def test_polish_her_echo_past_the_played_estimate_never_sends_a_read_back():
+    _, _, line = readback_after_a_miss(1)
+    sent = []
+    for heard, said in _echo_turns(line):
+        if answer(said) == "yes" or said.endswith(" okay") or "the second of January, nineteen" in said:
+            continue  # "okay" is the caller's spec yes on a read-back; the date said in full is tested below
+        bank, c, _ = readback_after_a_miss(1)
+        hear_over(c, said, heard)
+        if bank.count("verify") != 1:
+            sent.append((heard, said))
+    assert not sent, sent[:10]
+
+
+@pytest.mark.parametrize(
+    "said", ["To confirm,", "confirm, block", "To confirm, block your debit card", "confirm, block your", "say yes"]
+)
+def test_polish_her_own_confirm_or_yes_never_blocks_a_card(said):
+    bank = _block_bank()
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    hear_over(c, said, None)
+    hear_over(c, said, None)
+    assert bank.count("block") == 0, said
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I heard the second of January, nineteen ninety-one.",
+        "the second of January, nineteen ninety-one. I cannot confirm that.",
+        "I heard the second of January, nineteen ninety-one. No.",
+    ],
+)
+def test_polish_her_read_back_date_or_a_refusal_never_sends_it(said):
+    bank, c, _ = readback_after_a_miss(1)
+    hear_over(c, said, None)
+    assert bank.count("verify") == 1, said
+    assert c.call.attempts_left == 1
+
+
+def test_polish_the_caller_repeating_the_date_still_sends_it():
+    bank, c, _ = readback_after_a_miss(2)
+    hear_over(c, "2nd January 1991", None)
+    assert bank.count("verify") == 2
+
+
+@pytest.mark.parametrize("said", ["Yes.", "Raise it.", "Yes, raise it", "Please. Yes.", "Go ahead"])
+def test_polish_a_lone_yes_or_echo_word_is_the_callers(said):
+    bank, c, line = _offered()
+    hear_over(c, said, line)
+    assert bank.count("dispute") == 1, said
 
 
 def test_polish_heard_ask_reads_what_the_question_played():
