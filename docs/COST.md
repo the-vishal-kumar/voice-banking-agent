@@ -13,7 +13,7 @@ Nothing below comes from billing data yet. Right now the demo runs on Deepgram's
 | Speech-to-text audio format | 16-bit PCM, 16 kHz, mono (256 kbit/s) | **Read from the code**: the Deepgram plugin sends `linear16` |
 | Is speech to text gated by voice activity today? | **No.** Every caller audio frame is streamed to Deepgram. Silero VAD only decides when a turn ends and when the caller barges in | **Read from the code**: the framework's default `stt_node` streams the whole input to a streaming STT. VAD only wraps STT that can't stream |
 | Spoken template lengths | greeting 106 chars, verified 67, one-account balance ~156, handoff 169, wrong date of birth 118 | **Measured**: `len()` of each line in `speech.py` |
-| System prompt | 764 characters, 133 words, roughly 170 tokens. With two tool schemas and chat framing, about 400 tokens per request | Prompt length **measured**; token count **estimated**, not read from the usage field |
+| System prompt | 764 characters, 133 words, roughly 170 tokens. With three tool schemas and chat framing, about 400–450 tokens per request (two schemas until 2 Dec) | Prompt length **measured**; token count **estimated**, not read from the usage field |
 | LLM reply cap | 200 tokens, reasoning effort `low` | **In the code** |
 | Turn latency | 1.2–1.7 s from the caller going quiet to Vaani speaking, on a laptop | **Measured** (docs/JOURNEY.md) |
 | Call length | 3 minutes | Assumed |
@@ -64,7 +64,7 @@ Two profiles for the same 3-minute call:
 
 With Hindi or Hinglish on the multilingual model, speech to text rises to $0.0174 (A) or $0.0081 (B). That adds $0.001–0.003 per call.
 
-**Today's demo call** (date of birth, balance, one small-talk reply, about 1.5 minutes, about 410 characters, 3 LLM calls of about 600 tokens) works out to about $0.020, or ₹1.9, at list price, with no phone line.
+**Today's demo call** (date of birth, balance, one small-talk reply, about 1.5 minutes, about 410 characters, 3 LLM calls of about 600 tokens) (since 2 Dec the date of birth is read and checked in code with no spoken LLM reply; the framework still starts a request on that turn and cancels it, so whether it is billed is not yet measured) works out to about $0.020, or ₹1.9, at list price, with no phone line.
 
 ## 4. Monthly totals
 

@@ -1,6 +1,6 @@
 # Vaani: a voice AI support agent for a bank
 
-Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's calling, tells them their balance and recent spends, blocks a lost card, raises a dispute, reads out bill and EMI due dates, answers policy questions, and hands over to a human with a summary when it should. English, Hindi and Hinglish.
+Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's calling, tells them their balance and recent spends, blocks a lost card, raises a dispute, reads out bill and EMI due dates, answers policy questions, and hands over to a human with a summary when it should. English today; Hindi and Hinglish are planned (speech to text runs Deepgram Nova-3 `en-IN`).
 
 > Gyaan Bank and all its data are made up. No real bank, customer or card is involved.
 
@@ -16,7 +16,7 @@ caller (browser, WebRTC)
    ▼
 LiveKit ──► agent: speech to text → LLM + tools → text to speech
                         │
-                        ▼  HTTPS + service token, customer-scoped
+                        ▼  HTTP on the private project network + service token, customer-scoped
                core-banking API (FastAPI) ──► Postgres (seeded bank)
                         │
       OTLP traces + metrics, JSON logs
@@ -30,7 +30,7 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech
 | `src/voice_banking_agent/corebank` | Mock core-banking API: caller lookup, second-factor check with lockout, then a session bound to that customer and call for everything else: accounts, transactions, cards, card block, loans, tickets. Fault injection for drills |
 | `src/voice_banking_agent/agent` | Vaani: the LiveKit agent, the identity state machine, the core-bank client, and the spoken templates (balances read in lakh and crore) |
 | `src/voice_banking_agent/web` | The call page and the token service (port 8200) |
-| `src/voice_banking_agent/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces and metrics, masking of account numbers, phone numbers and dates of birth in every log line |
+| `src/voice_banking_agent/telemetry.py` | JSON logs with `call_id` and `trace_id`, OpenTelemetry traces (the agent's metrics are `prometheus_client` in multiprocess mode), masking of account numbers, phone numbers and dates of birth in every log line |
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/HLD.md` | High-level design: system context, components, production deployment, one call end to end, trust boundaries, latency, availability, security and scaling |
 | `docs/LLD.md` | Low-level design: module by module with file and line references, the auth state machine, turn handling, the core-bank API and schema, telemetry contract, config, timeouts and tests |
@@ -64,7 +64,7 @@ Needs `DEEPGRAM_API_KEY`, `GROQ_API_KEY` and `OPENAI_API_KEY` in `.env` (OpenAI 
 
 1. `make up`, then open http://localhost:8200 in Chrome or Firefox.
 2. Pick a caller (Aarav Sharma is the default), press **Call Gyaan Bank** and allow the microphone.
-3. Vaani greets you by first name and asks for your date of birth. Say it any way you like ("twelfth of April, nineteen ninety", "12/04/1990", the digits one by one). Code reads the date from what you said and checks it with the bank, once per date: saying the same date again never costs a second attempt, and the third wrong date locks phone banking. Half a date ("the twelfth of April") gets "And the year you were born?". Anything that isn't a date goes to the LLM.
+3. Vaani greets you by first name and asks for your date of birth. Say it any way you like ("twelfth of April, nineteen ninety", "12/04/1990", the digits one by one). Code reads the date from what you said and checks it with the bank, once per date: saying the same date again never costs a second attempt, and the third wrong date locks phone banking. Half a date ("the twelfth of April") gets "And the year you were born?"; any other partial date gets "Please tell me your full date of birth". Anything that isn't a date goes to the LLM.
 4. Ask "what's my balance?". Vaani reads it in lakh and thousand, from a fixed template.
 
 What works today:
