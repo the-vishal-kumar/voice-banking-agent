@@ -34,6 +34,7 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech
 | `ops/` | Alloy, Prometheus, Loki, Tempo and Grafana config, and the provisioned dashboard |
 | `docs/HLD.md` | High-level design: system context, components, production deployment, one call end to end, trust boundaries, latency, availability, security and scaling |
 | `docs/LLD.md` | Low-level design: module by module with file and line references, the auth state machine, turn handling, the core-bank API and schema, telemetry contract, config, timeouts and tests |
+| `docs/DEMO.md` | Demo scripts: one short call per use case, with what to say, what Vaani says back and what to show on screen |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |
 | `docs/COST.md` | What a call costs, from 100 to 1,000,000 calls a month: assumptions, prices, levers, and what a real bank adds |
 | `docs/JOURNEY.md` | How it was built, step by step: what we did, decided and fixed, in order, plus a table of every path we tried and dropped and what replaced it |
