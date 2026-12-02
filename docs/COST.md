@@ -79,7 +79,7 @@ Concurrency is sized for the busy hour. Busy-hour load in erlangs = calls per mo
 
 ### Servers (Vultr Delhi NCR, sized for the peak)
 
-**Today (measured, 2 Dec).** One `vc2-4c-8gb` runs all 13 containers: voice, agent, web, core bank, Postgres and the full observability stack. It was resized from `vc2-2c-4gb` ($20) because 1.3× headroom over measured memory peaks came to about 4.2 GB, more than the 4 GB box. Container limits total 5,504 MiB, 1,152 MiB is reserved for the banking phase, the rest is left to the OS. Largest measured peaks under call load and fault drills: agent 963 MiB, Tempo 371–559 MiB, Grafana 424 MiB, Phoenix 411 MiB, Loki 231–363 MiB. Why one box, and when to split it: [decision 0005](decisions/0005-hosting-and-capacity.md). The table below is the projection; the 100-call row is today's box.
+**Today (measured, 2 Dec).** One `vc2-4c-8gb` runs all 13 containers: voice, agent, web, core bank, Postgres and the full observability stack. It was resized from `vc2-2c-4gb` ($20) because 1.3× headroom over measured memory peaks came to about 4.2 GB, more than the 4 GB box. Container limits total 5,504 MiB, 1,152 MiB is reserved for the banking phase, the rest is left to the OS. Largest measured peaks under call load and all fault drills (local, 1 h 22 min on the final code, 2 Dec): agent 963 MiB, Phoenix 405 MiB, Tempo 389 MiB, Grafana 386 MiB, Loki 241 MiB; every service at least 1.42× under its limit. A 1-hour watch on the server after deploy replaces the planned 3-hour local run. Why one box, and when to split it: [decision 0005](decisions/0005-hosting-and-capacity.md). The table below is the projection; the 100-call row is today's box.
 
 | Calls/month | Nodes | $/month |
 |---|---|---|
