@@ -94,7 +94,7 @@ Text eval (uses real Groq and OpenAI credit): `make eval`. It runs 15 scenarios 
 | Setting | Default | Meaning |
 |---|---|---|
 | `DEMO_TOKENS_PER_MIN_PER_IP` | 6 | Call tokens one address can ask for in a minute |
-| `DEMO_CALLS_PER_DAY` | 300 | Calls a day for all visitors together (India day) |
+| `DEMO_CALLS_PER_DAY` | 100 | Calls a day for all visitors together (India day) |
 | `DEMO_CALL_MAX_S` | 300 | Longest call; Vaani warns 30 s before and then ends it (0 turns the cap off) |
 | `DEMO_ACCESS_CODE` | empty | A code the call page asks for. Empty means open |
 

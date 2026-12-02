@@ -1304,7 +1304,7 @@ def test_call_cap_off_at_zero(monkeypatch):
         ("I was charged double for my order", "duplicate"),
         ("there are card spends at 3 am I don't recognise", "unrecognised"),
         ("I didn't make this transaction", "unrecognised"),
-        ("there's a fraudulent charge on my card", "unrecognised"),
+        ("there's a fraudulent charge on my card", None),  # "fraud" is a topic for the LLM since QA round 2
         ("I called twice yesterday", None),
         ("what's my balance", None),
         ("please block my card", None),
@@ -1457,3 +1457,126 @@ def test_review_a_notice_from_the_same_turn_is_said_before_a_routed_dispute(monk
         run(vaani.on_user_turn_completed(None, msg))  # second unclear answer cancels the block, then routes
     said = session.said[-1]
     assert said.startswith(LINES["card_kept"]) and "I found Swiggy" in said
+
+
+# --- QA round 2: negations (N1), questions (N2), bank text kept from the LLM (N3), and the orchestrator's calls ----
+
+NEGATED = ["that's not correct", "no that's not correct", "I didn't confirm", "not correct", "I don't think so"]
+
+
+@pytest.mark.parametrize("said", [*NEGATED, "never mind", "mat karo", "nahi, galat hai"])
+def test_n1_a_negated_answer_raises_no_dispute(said):
+    bank = rohan()
+    c = Caller(bank)
+    assert run(c.call.route("Swiggy charged me twice")).startswith("I found Swiggy")
+    assert c.hear(said) == LINES["dispute_cancelled"]
+    assert bank.count("dispute") == 0
+
+
+@pytest.mark.parametrize("said", [*NEGATED, "never mind", "mat karo"])
+def test_n1_a_negated_answer_blocks_no_card(said):
+    bank = FakeBank(accounts=[acct(1, "1001")], cards=[card(5, "debit", "4321")])
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    assert c.hear(said) == LINES["card_kept"]
+    assert bank.count("block") == 0
+
+
+@pytest.mark.parametrize("said", ["yes", "yes please", "yes, block it", "haan ji", "correct, go ahead", "confirm"])
+def test_n1_a_clear_yes_still_writes(said):
+    bank = FakeBank(accounts=[acct(1, "1001")], cards=[card(5, "debit", "4321")])
+    c = Caller(bank)
+    c.tool(c.call.block_card("debit", None, "lost"))
+    c.hear(said)
+    assert bank.count("block") == 1
+
+
+@pytest.mark.parametrize("said", ["that's not correct", "not correct", "never"])
+def test_n1_a_negated_read_back_is_a_no_and_spends_no_attempt(said):
+    """Decided by the orchestrator (2 Dec): a negation on the date read-back re-asks for the date."""
+    bank = FakeBank(verify=[miss(1), OK])
+    c = Caller(bank, verified=False)
+    c.hear("twelfth of April nineteen ninety")
+    assert c.hear("2nd January 1991").startswith("I heard")
+    assert c.hear(said) == LINES["dob_retry"]
+    assert bank.count("verify") == 1  # the read-back date was never sent: no attempt, no lock
+
+
+@pytest.mark.parametrize(
+    ("make", "q"),
+    [
+        (arjun, "how do I protect my money from fraud"),
+        (arjun, "is my money safe from fraud"),
+        (arjun, "I got a fraud alert about a transaction, what should I do"),
+        (rohan, "will I be charged again next month"),
+        (rohan, "why was I charged again for my EMI"),
+        (rohan, "I was charged a late fee again"),
+        (rohan, "can you check if Swiggy charged me twice?"),
+    ],
+)
+def test_n2_questions_never_route_to_a_dispute(make, q):
+    c = Caller(make())
+    assert run(c.call.route(q)) is None
+
+
+def test_n2_the_eval_phrasings_still_route():
+    assert run(Caller(rohan()).call.route("Swiggy charged me twice")).startswith("I found Swiggy")
+    assert run(Caller(arjun()).call.route("there are card spends at 3 am I don't recognise")).startswith(
+        "I found three"
+    )
+
+
+def test_n3_no_merchant_or_description_reaches_the_llm(monkeypatch):
+    requests = record_llm(monkeypatch)
+    c = Caller(rohan())
+    vaani, _ = vaani_for(monkeypatch, c.call)
+    tx = c.tool(c.call.transactions("account"))
+    confirm = run(c.call.route("Swiggy charged me twice"))
+    offer = LINES["offer_human"]
+    ctx = chat(
+        ("user", "what were my last few spends"), ("assistant", tx), ("user", "Swiggy charged me twice"),
+        ("assistant", confirm), ("user", "hmm"), ("assistant", f"{tx[:40]}"), ("user", "no"),
+        ("assistant", f"{LINES['dispute_cancelled']}"), ("user", "this is useless"), ("assistant", offer),
+        ("user", "what else can you do"),
+    )  # fmt: skip
+    run(drain(vaani.llm_node(ctx, [], None)))
+    # the caller's own words may name a merchant; what Vaani read out from the bank may not
+    sent = " ".join(i.text_content or "" for i in requests[0].items if i.role == "assistant").lower()
+    for bank_text in ("swiggy", "chai point", "upi"):
+        assert bank_text not in sent
+    assert "[read out the caller's last three transactions]" in sent
+    assert "[asked the caller to confirm a dispute on one spend]" in sent
+    assert offer.lower() in sent  # lines with no bank text stay as spoken (spec 3.11)
+
+
+def test_n3_an_offer_after_a_bank_text_line_stays_visible():
+    from voice_banking_agent.agent.main import bank_note
+
+    notes = {"Here are your last five transactions ... Swiggy.": "[read out the caller's last five transactions]"}
+    spoken = f"Here are your last five transactions ... Swiggy. {LINES['offer_human']}"
+    assert bank_note(spoken, notes) == f"[read out the caller's last five transactions] {LINES['offer_human']}"
+    assert bank_note("Here are your last", notes) == "[read out the caller's last five transactions]"
+    assert bank_note("Hello there", notes) is None
+
+
+def test_c_dispute_the_second_one_resolves_by_position():
+    bank = rohan()
+    c = Caller(bank)
+    c.tool(c.call.transactions("account"))  # newest first: Swiggy 11, Swiggy 10, Chai Point 9
+    line = run(c.call.route("please dispute the third one"))
+    assert line.startswith("I found Chai Point")
+    c.hear("yes")
+    assert [x[1] for x in bank.calls if x[0] == "dispute"] == [9]
+
+
+def test_c_no_position_route_without_a_list_or_without_dispute_words():
+    c = Caller(rohan())
+    assert run(c.call.route("dispute the second one")) is None  # nothing read out yet
+    c.tool(c.call.transactions("account"))
+    assert run(c.call.route("read the second one again")) is None
+
+
+def test_b_no_preemptive_request_until_verified(monkeypatch):
+    """Orchestrator (V8): the agent starts with preemptive generation off; it is turned on at VERIFIED."""
+    vaani = agent_main.Vaani()
+    assert vaani._turn_handling["preemptive_generation"] == {"enabled": False}

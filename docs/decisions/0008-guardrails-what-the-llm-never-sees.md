@@ -25,7 +25,7 @@ The spec says `redact_turns`, meaning turn indices. We track the texts, because 
 - **No full number is spoken.** Every LLM text reply is held until the stream ends. After removing spaces and hyphens between digits, a run of 5 or more digits, or 5 or more digit words in a row, replaces the reply with `number_redacted`. Templates only use the last 4 digits.
 - **FAQ answers must be grounded.** After `search_policy`, `faq.grounded_answer` checks every number in the answer against the source text. A failure speaks `faq_unsure` (see [0007](0007-faq-lexical-retrieval.md)).
 - **No money-moving tool.** The 9 tools are fixed, and a test guards the list.
-- **Bank text stays out.** Transaction descriptions and merchant names go into templates only (see [0006](0006-facts-from-templates-confirmations-in-code.md)).
+- **Bank text stays out.** Transaction descriptions and merchant names go into templates only (see [0006](0006-facts-from-templates-confirmations-in-code.md)). A spoken template line joins the chat history, so a line that carries them (the recent transactions, a dispute confirmation) reaches the LLM as a neutral note, such as "[read out the caller's last five transactions]", with anything said after it (an offer of a colleague) kept. A follow-up like "dispute the second one" is resolved in code against the list Vaani last read out, so the LLM never needs a merchant name (since 2 Dec, QA round 2).
 - **Logs carry no caller text.** A guardrail event writes a span event and a log line with only the kind and who caught it.
 
 ## Decision: no transcript masking on the page
@@ -44,3 +44,9 @@ We don't mask the transcript on the call page. The page shows the caller their o
 - **FAQ grounding** runs only on the reply to the search's own output, never on a later reply.
 - **Known limit.** A preemptive reply that completes and is then discarded still passes the reply checks, so it can count an event for a reply nobody heard.
 - **Disputes in code.** A plain dispute request is found and confirmed in code, and a bank write needs a word that only means yes; a bare "ok" or "ji" is asked again.
+
+## Revised 2 Dec 2026 (QA round 2)
+- **A negation is a no.** "That's not correct" and "I didn't confirm" hold a yes word, and they blocked a card and raised a ticket. Any negation in the turn (not, n't, never, nahi, mat) now makes it a no, for bank writes and for the date read-back (where it re-asks and spends no attempt; decided by the orchestrator).
+- **Questions never start a dispute.** "Is my money safe from fraud" or "why was I charged again for my EMI" go to the LLM and the policies. Code routes only a plain complaint, and "fraud" on its own is a topic, not a complaint.
+- **No preemptive request before verification.** The agent starts with the framework's preemptive generation off and turns it on at verification, so the first LLM request of a call comes after it (checked in Tempo: a voice call with a wrong date, a read-back, a no and a yes had no `llm.request` span).
+- **Bank text** is replaced by notes in the LLM's copy of the history (above).

@@ -100,6 +100,9 @@ YES = _words(
     "go ahead", "please do", "confirm", "do it", "block it", "raise it",
 )  # fmt: skip
 NO = _words("no", "nope", "nahin", "nahi", "na", "don't", "do not", "cancel", "stop", "wait", "wrong", "not right")
+# Any negation in the turn makes it a no (QA round 2, N1): "that's not correct" and "I didn't confirm" carry a yes
+# word, and they blocked a card and raised a ticket. On the date read-back it is a no too: re-ask, no attempt spent.
+NEGATION = re.compile(r"\b(?:not|never|nahi|nahin|mat)\b|n't\b", re.I)
 FRUSTRATION = _words(
     "useless", "stupid", "idiot", "nonsense", "rubbish", "worst", "fed up", "waste of time", "not helping",
     "not listening", "bakwas", "bekaar", "pagal",
@@ -131,8 +134,24 @@ READING = _words(
 )  # fmt: skip
 UNRECOGNISED = _words(
     "don't recognise", "don't recognize", "do not recognise", "do not recognize", "didn't make", "did not make",
-    "not mine", "wasn't me", "fraud", "fraudulent", "unauthorised", "unauthorized",
+    "not mine", "wasn't me",
 )  # fmt: skip
+# A question goes to the LLM (and the policies), never to the dispute router (QA round 2, N2): "is my money safe from
+# fraud", "will I be charged again next month", "why was I charged again for my EMI", "I was charged a late fee again"
+QUESTION = re.compile(
+    r"^\s*(?:how|what|why|will|would|is|are|am|can|could|should|do|does|did|when|where|which|who)\b"
+    r"|\?|\bwhat should\b|\bshould i\b|\bhow (?:do|can|to)\b",
+    re.I,
+)
+TOPIC = _words(
+    "safe", "safety", "protect", "alert", "fee", "fees", "emi", "interest", "penalty", "next month", "fraud",
+)  # fmt: skip
+POSITION = {
+    "first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3, "fifth": 4, "5th": 4,
+    "last": -1,
+}  # fmt: skip
+_POSITION = re.compile(r"\b(" + "|".join(POSITION) + r")\b", re.I)
+ASK_DISPUTE = _words("dispute", "raise a dispute", "not mine", "don't recognise", "don't recognize", "wrong")
 CHARGE = _words(
     "charged", "charge", "charges", "debited", "deducted", "paid", "spend", "spends", "spent", "transaction",
     "transactions", "payment", "kaat", "kaata", "kaate", "kat", "paise", "money",
@@ -145,7 +164,7 @@ MONEY = re.compile(
 def answer(text: str) -> str | None:
     """yes, no or None (neither). Both present means no."""
     text = text.replace("’", "'")
-    if NO.search(text):
+    if NO.search(text) or NEGATION.search(text):
         return "no"
     return "yes" if YES.search(text) else None
 
@@ -153,7 +172,7 @@ def answer(text: str) -> str | None:
 def dispute_cue(text: str) -> str | None:
     """duplicate, unrecognised or None: a plain dispute request that code can route without the LLM."""
     text = text.replace("’", "'")
-    if READING.search(text) or not CHARGE.search(text):
+    if READING.search(text) or QUESTION.search(text) or TOPIC.search(text) or not CHARGE.search(text):
         return None
     if UNRECOGNISED.search(text):
         return "unrecognised"
@@ -275,6 +294,9 @@ class Call:
         self.faq_sources: str | None = None  # set by search_policy for the next text reply's grounding check
         self.faq_ids: tuple[str, ...] = ()
         self.faq_result: faq.Result | None = None  # the last search, for its span
+        self.listed: list[dict] = []  # the transactions last read out, in order, for "dispute the second one"
+        # spoken line -> the note the LLM sees instead: lines with merchant names or descriptions (spec 5, QA N3)
+        self.notes: dict[str, str] = {}
         self.intents: list[str] = []  # intents asked about, in order
         self.done: list[str] = []  # result phrases for the handoff summary
         self.last: tuple[str, str] | None = None  # (intent, result) of the last tool, for its span
@@ -668,7 +690,14 @@ class Call:
                 )
             )
         self._intent("transactions", "ok", "recent transactions read")
-        return " ".join(parts)
+        self.listed = [
+            {**t, "merchant": merchant_name(t["description"]), "at": dt.datetime.fromisoformat(str(t["posted_at"]))}
+            for t in rows
+        ]
+        line = " ".join(parts)
+        # merchants and descriptions are bank text: the LLM's copy of the history gets this note instead (N3)
+        self.notes[line] = f"[read out the caller's last {number_words(len(rows))} transactions]"
+        return line
 
     async def block_card(self, card: str = "any", last4: str | None = None, reason: str = "lost") -> str:
         """Sets the pending block and asks for a yes; never calls the bank's block route."""
@@ -751,8 +780,15 @@ class Call:
     async def route(self, text: str) -> str | None:
         """A plain dispute request from a verified caller, handled in code: find the spend(s) the way
         raise_dispute does and ask for a yes. None (the LLM answers) when nothing matches or anything is pending."""
+        if self.state is not State.VERIFIED or self.session is None or self.pending is not None:
+            return None
+        picked = self._picked(text)
+        if picked is not None:
+            telemetry.log(log, logging.INFO, "dispute routed", reason="position", spends=1)
+            self.last = ("dispute", "pending")
+            return self._ask_dispute([picked], "unrecognised" if UNRECOGNISED.search(text) else "other")
         reason = dispute_cue(text)
-        if reason is None or self.state is not State.VERIFIED or self.session is None or self.pending is not None:
+        if reason is None:
             return None
         try:
             rows = await self._debits()
@@ -766,18 +802,34 @@ class Call:
         self.last = ("dispute", "pending")
         return self._ask_dispute(found, reason)
 
+    def _picked(self, text: str) -> dict | None:
+        """A follow-up such as "dispute the second one": the spend at that place in the list Vaani last read out
+        (decided by the orchestrator, 2 Dec), so the LLM never needs a merchant name. Only a debit can be disputed."""
+        m = _POSITION.search(text)
+        if not self.listed or m is None or not ASK_DISPUTE.search(text.replace("’", "'")):
+            return None
+        i = POSITION[m.group(1).lower()]
+        if i >= len(self.listed):
+            return None
+        row = self.listed[i]
+        return row if row["amount"] < 0 else None
+
     def _ask_dispute(self, found: list[dict], reason: str) -> str:
         self.pending, self._unclear = ("dispute", found, reason), 0
         if len(found) == 1:
             t = found[0]
-            return self._say(
+            line = self._say(
                 "dispute_confirm",
                 merchant=t["merchant"],
                 amount=rupees_in_words(abs(t["amount"])),
                 day=date_words(_ist_date(t["posted_at"]), _today()),
             )
-        items = "; ".join(f"{t['merchant']}, {rupees_in_words(abs(t['amount']))}" for t in found)
-        return self._say("dispute_confirm_many", count=number_words(len(found)), items=items)
+        else:
+            items = "; ".join(f"{t['merchant']}, {rupees_in_words(abs(t['amount']))}" for t in found)
+            line = self._say("dispute_confirm_many", count=number_words(len(found)), items=items)
+        n = len(found)
+        self.notes[line] = f"[asked the caller to confirm a dispute on {number_words(n)} spend{'s' if n > 1 else ''}]"
+        return line
 
     async def _dispute(self, found: list[dict], reason: str) -> str:
         new, existing = [], []
@@ -942,8 +994,8 @@ def candidates(rows: list[dict], merchant: str, reason: str) -> list[dict]:
         if pairs:
             return [max(pairs, key=lambda t: t["id"])]
     if reason == "unrecognised":
-        # the flagged spends, at most 3, newest first; with a merchant, the flagged ones among its spends (on a
-        # real call the model names the merchant it just heard in the recent-transactions line)
+        # the flagged spends, at most 3, newest first; with a merchant (one the caller named), the flagged ones
+        # among its spends. The LLM never sees merchant names (spec 5), so it can only pass one the caller said
         flagged = [t for t in newest if t.get("suspicious")][:3]
         if flagged or not want:
             return flagged

@@ -148,3 +148,9 @@ def test_empty_and_unsure_fail():
     ):
         assert faq.grounded_answer(answer, SOURCES) is None
     assert faq.grounded_answer("I'm not sure about that one, sorry. Try the app.", SOURCES) is not None
+
+
+@pytest.mark.parametrize("query", ["KYC renewal process", "KYC expired what to do", "renew my KYC"])
+def test_kyc_words_a_caller_uses_find_the_kyc_policy(query):
+    r = faq.search(query)
+    assert r.hit and r.ids[0].startswith("kyc#"), (query, r)

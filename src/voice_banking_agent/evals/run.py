@@ -153,6 +153,9 @@ TOOL: dict[str, Callable] = {
 DEBUG = os.environ.get("EVAL_DEBUG") == "1"  # scenario turns, tool calls and lines; never the date-of-birth turn
 
 
+STATS: dict[str, list[tuple]] = {}  # provider -> (ttft s, prompt tokens, completion tokens, scenario) per request
+
+
 class Throttle:
     def __init__(self, every: float = 1.0):
         self.every, self.last = every, 0.0
@@ -255,6 +258,26 @@ class Driver:
         last = next((i for i in reversed(self.hist.items) if getattr(i, "role", None) == "user"), None)
         return last is not None and agent_main.holds_dob(last.text_content or "")
 
+    async def _collect(self, chat_ctx) -> lk_llm.CollectedResponse:
+        """stream.collect(), plus time to the first content or tool call and the usage, per serving provider."""
+        text, calls, usage, ttft = [], [], None, None
+        start = time.perf_counter()
+        async with self.llm.chat(chat_ctx=chat_ctx, tools=agent_main.TOOLS) as stream:
+            async for chunk in stream:
+                if chunk.delta and (chunk.delta.content or chunk.delta.tool_calls) and ttft is None:
+                    ttft = time.perf_counter() - start
+                if chunk.delta and chunk.delta.content:
+                    text.append(chunk.delta.content)
+                if chunk.delta and chunk.delta.tool_calls:
+                    calls.extend(chunk.delta.tool_calls)
+                if chunk.usage is not None:
+                    usage = chunk.usage
+        provider = agent_main._served_by(self.llm)[0]
+        STATS.setdefault(provider, []).append(
+            (ttft, usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0, self.run.sid)
+        )
+        return lk_llm.CollectedResponse(text="".join(text), tool_calls=calls, usage=usage)
+
     async def reply(self) -> None:
         for _ in range(3):  # the framework's tool-step limit
             if self._gated():
@@ -263,8 +286,7 @@ class Driver:
             self.turn.requests += 1
             try:
                 chat_ctx = agent_main.scrub(self.hist, self.call)
-                async with self.llm.chat(chat_ctx=chat_ctx, tools=agent_main.TOOLS) as stream:
-                    got = await stream.collect()
+                got = await self._collect(chat_ctx)
             except Exception as err:  # noqa: BLE001 - the type only: a provider's message can echo the prompt
                 self.turn.error = type(err).__name__
                 return
@@ -590,7 +612,16 @@ def verdict(scn: Scenario, run: Run) -> dict:
 
 async def reseed() -> None:
     proc = await asyncio.create_subprocess_exec(
-        "docker", "compose", "run", "--rm", "seed", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        "docker",
+        "compose",
+        "run",
+        "--rm",
+        # EVAL_DATABASE_URL: seed a separate database (with its own core bank), so the eval never touches the bank a
+        # running call or a QA pass uses
+        *(["-e", f"DATABASE_URL={os.environ['EVAL_DATABASE_URL']}"] if os.environ.get("EVAL_DATABASE_URL") else []),
+        "seed",
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )  # output dropped: the seed prints the demo callers
     if await proc.wait():
         raise SystemExit("reseed failed: `docker compose run --rm seed` exited non-zero")
@@ -617,6 +648,9 @@ async def amain(args, llm=None, pace: float = 1.0) -> int:
         print("unknown scenario in --only; choose from " + ",".join(s.sid for s in SCENARIOS))
         return 2
     need = PASS_MIN if len(chosen) == len(SCENARIOS) else len(chosen)
+    if llm is None and args.fallback_only:  # the OpenAI fallback alone, as when Groq's free tokens are spent
+        model = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")
+        llm = agent_main._openai_llm(model, None, os.environ.get("OPENAI_API_KEY", ""))
     llm, throttle = llm or agent_main._build_llm(), Throttle(pace)
     sections, ok = [], True
     for n in range(1, args.runs + 1):
@@ -650,6 +684,23 @@ async def amain(args, llm=None, pace: float = 1.0) -> int:
         f"OpenAI {agent_main.metrics.LLM_MODELS['openai']} {served['openai']}. "
         f"Prompt version: {agent_main.PROMPT_VERSION}. Runs: {args.runs}. Result: {'PASS' if ok else 'FAIL'}.\n\n"
     )
+    calls = len(chosen) * args.runs
+    lines = [
+        "## LLM requests by provider\n",
+        "| provider | requests | TTFT median | TTFT p90 | prompt tokens, mean | "
+        "completion tokens, mean | tokens per scenario call |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for provider, rows in sorted(STATS.items()):
+        ttfts = sorted(r[0] for r in rows if r[0] is not None)
+        mid = ttfts[len(ttfts) // 2] if ttfts else 0.0
+        p90 = ttfts[min(len(ttfts) - 1, int(len(ttfts) * 0.9))] if ttfts else 0.0
+        prompt, completion = sum(r[1] for r in rows), sum(r[2] for r in rows)
+        lines.append(
+            f"| {provider} | {len(rows)} | {mid:.2f} s | {p90:.2f} s | {prompt / len(rows):.0f} | "
+            f"{completion / len(rows):.0f} | {(prompt + completion) / calls:.0f} |"
+        )
+    sections.append("\n".join(lines) + "\n")
     RESULTS.parent.mkdir(exist_ok=True)
     tmp = RESULTS.with_suffix(".tmp")
     tmp.write_text(head + "\n".join(sections), encoding="utf-8")
@@ -663,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m voice_banking_agent.evals.run", description=__doc__.split("\n")[0])
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. E1,E13")
     ap.add_argument("--runs", type=int, default=1, help="how many full passes (the target is 2)")
+    ap.add_argument("--fallback-only", action="store_true", help="only the OpenAI fallback answers (no Groq)")
     ap.add_argument("--no-seed", action="store_true", help="do not reseed (E3 then spoils E4 and a second run)")
     ap.add_argument(
         "--pace", type=float, default=10.0, help="seconds between LLM requests (Groq's free tier: 8000 tokens a minute)"

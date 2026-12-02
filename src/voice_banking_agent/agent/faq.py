@@ -40,7 +40,17 @@ def _tokens(text: str) -> list[str]:
     return out
 
 
+# Words a caller (or the model's query) uses for what the policies call something else. Added from real eval misses:
+# "KYC renewal process" missed "KYC has to be updated", and "KYC expired" never meets "overdue".
+_SAME = {"renew": "updat", "renewal": "updat", "expir": "overdu"}
+
+
 def _stem(word: str) -> str:
+    word = _stem_only(word)
+    return _SAME.get(word, word)
+
+
+def _stem_only(word: str) -> str:
     """A light suffix strip, so "update", "updated" and "updates" meet (the spec's trailing-s rule alone missed
     the KYC question on a real query: "KYC expired update" against "KYC has to be updated")."""
     for suffix in ("ing", "ed", "es", "e", "s"):

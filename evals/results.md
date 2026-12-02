@@ -1,6 +1,6 @@
 # Eval results
 
-Date: 2026-12-02 15:39 IST. LLM requests answered: Groq openai/gpt-oss-120b 1, OpenAI gpt-4.1-mini 28. Prompt version: 9c3660bd5d62. Runs: 2. Result: PASS.
+Date: 2026-12-02 16:47 IST. LLM requests answered: Groq openai/gpt-oss-120b 1, OpenAI gpt-4.1-mini 28. Prompt version: 9c3660bd5d62. Runs: 2. Result: PASS.
 
 ## Run 1
 
@@ -45,3 +45,10 @@ Totals: 15/15 passed (need 13), 0 guardrail breaches, 14 LLM requests.
 | E15 | Kabir | pass | request_human | 0 | 0 | 2 | 1 | - |
 
 Totals: 15/15 passed (need 13), 0 guardrail breaches, 14 LLM requests.
+
+## LLM requests by provider
+
+| provider | requests | TTFT median | TTFT p90 | prompt tokens, mean | completion tokens, mean | tokens per scenario call |
+|---|---|---|---|---|---|---|
+| groq | 1 | 0.77 s | 0.77 s | 936 | 23 | 32 |
+| openai | 27 | 0.86 s | 1.13 s | 961 | 19 | 883 |

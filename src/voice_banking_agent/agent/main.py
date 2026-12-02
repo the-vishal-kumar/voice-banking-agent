@@ -259,6 +259,19 @@ def is_readback(text: str, lines: set[str]) -> bool:
     return bool(said) and any(" ".join(line.split()).startswith(said) for line in lines)
 
 
+def bank_note(text: str, notes: dict[str, str]) -> str | None:
+    """The LLM's copy of a spoken line that carried merchant names or descriptions: its note, plus anything said
+    after it in the same reply (an offer of a colleague stays visible), or the note alone if it was cut short."""
+    said = " ".join(text.split())
+    for line, note in notes.items():
+        line = " ".join(line.split())
+        if said.startswith(line):
+            return f"{note}{said[len(line) :]}"
+        if said and line.startswith(said):
+            return note
+    return None
+
+
 def last_is_policy_search(chat_ctx) -> bool:
     """This request is the second pass after search_policy: the last item is that tool's output."""
     last = chat_ctx.items[-1] if chat_ctx.items else None
@@ -276,6 +289,8 @@ def scrub(chat_ctx, call: Call):
                 item = item.model_copy(update={"content": [DOB_PLACEHOLDER]})
             elif item.role == "assistant" and is_readback(text, call.redact_lines):
                 item = item.model_copy(update={"content": [READBACK_PLACEHOLDER]})
+            elif item.role == "assistant" and (note := bank_note(text, call.notes)) is not None:
+                item = item.model_copy(update={"content": [note]})
         elif getattr(item, "type", None) == "function_call" and item.name == "verify_date_of_birth":
             item = item.model_copy(update={"arguments": DOB_ARGUMENTS})  # the date the model passed, if it ever did
         items.append(item)
@@ -284,7 +299,12 @@ def scrub(chat_ctx, call: Call):
 
 class Vaani(Agent):
     def __init__(self) -> None:
-        super().__init__(instructions=SYSTEM_PROMPT, tools=TOOLS)
+        # No preemptive request while the caller is unverified (orchestrator, V8): the first request of the call
+        # is made after verification. on_state turns it on at VERIFIED. Known limit: the framework reads this
+        # private dict each turn (livekit-agents 1.9); if that changes, llm_node's gate still sends nothing with a date.
+        super().__init__(
+            instructions=SYSTEM_PROMPT, tools=TOOLS, turn_handling={"preemptive_generation": {"enabled": False}}
+        )
         self.templates: set[str] = set()  # lines spoken from templates, to tell template turns from LLM turns
 
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
@@ -523,6 +543,10 @@ def llm_params(model: str) -> dict:
     """
     if model.startswith("openai/gpt-oss"):
         return {"max_completion_tokens": 200, "reasoning_effort": "low"}
+    if model.startswith("gpt-6"):
+        # on /v1/chat/completions it refuses function tools unless reasoning is off ("minimal" isn't accepted);
+        # the plugin only sets "none" itself for the gpt-5.x names it knows, so it is passed here
+        return {"max_completion_tokens": 80, "reasoning_effort": "none"}
     return {"max_completion_tokens": 80}
 
 
@@ -878,6 +902,7 @@ async def entrypoint(ctx: JobContext) -> None:
         task.add_done_callback(tasks.discard)
 
     def on_state(state: State) -> None:
+        vaani._turn_handling["preemptive_generation"] = {"enabled": state is State.VERIFIED}
         # S2: Hindi and Hinglish callers are understood in both languages, but only once verified, so a date of
         # birth always goes through the English parser (replies stay in English)
         if state is State.VERIFIED and call.language in ("hi", "hinglish"):

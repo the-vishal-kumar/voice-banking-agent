@@ -9,7 +9,7 @@ The demo is public, and every token starts a call that spends speech and LLM cre
 The limits live in the web service itself, in one layer:
 - **In-process, not nginx `limit_req`.** The web service runs one uvicorn process, so in-memory counts are exact, and the same code is tested locally with plain `pytest`. A second layer in nginx would be a second set of numbers to keep in step and would not run in local tests.
 - **Per-IP limit.** `DEMO_TOKENS_PER_MIN_PER_IP` (6) tokens in any sliding 60 seconds. The refusal is `429` with `Retry-After` set to the seconds until the oldest token leaves the window.
-- **Daily cap.** `DEMO_CALLS_PER_DAY` (300) tokens per Asia/Kolkata day, all IPs together. The refusal is `429` with `Retry-After` set to the seconds until IST midnight.
+- **Daily cap.** `DEMO_CALLS_PER_DAY` (100 since 2 Dec; it was 300) tokens per Asia/Kolkata day, all IPs together. The refusal is `429` with `Retry-After` set to the seconds until IST midnight.
 - **Counters move only on a 200.** A refused or malformed request never uses up anyone's allowance.
 - **Client IP is the last `X-Forwarded-For` entry.** In production the web port is bound to 127.0.0.1 and nginx sets the header from the real peer address, replacing what the client sent; the last entry is the one our proxy wrote, so a spoofed first entry gains nothing. A request with no header comes from the host or a container (a local browser, `make e2e`, probes). It is exempt from the per-IP limit but counts toward the daily cap, so local runs and same-instant test pairs keep working.
 - **Access code (optional).** When `DEMO_ACCESS_CODE` is set, `/token` needs `{"phone": ..., "code": ...}`; a missing or wrong code is `401`. It is compared in constant time. Empty means the demo is open.

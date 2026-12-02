@@ -17,7 +17,7 @@ A dedicated Vultr instance in Delhi NCR (closest region that offered the plan; M
 - **1 Dec: `vc2-2c-4gb`** (2 vCPU, 4 GB, 80 GB SSD, $20 a month).
 - **2 Dec: resized to `vc2-4c-8gb`** (4 vCPU, 8 GB, 160 GB SSD, $40 a month). Every container's memory limit must be at least 1.3× its measured peak under load. An hour of real calls, fault drills and dashboard load put that at about 4.2 GB for the whole stack, above the 3.8 GB the 4 GB box could give containers and above the box itself. The other options were dropping Phoenix (fits, loses the LLM view) or cutting headroom to 1.15× and leaning on swap (free, risky during live calls).
 
-Memory budget on the 8 GB box: container limits add up to 5,504 MiB for what runs today, 1,152 MiB is held in reserve (the banking phase didn't need it; it is kept for a later Hindi voice or a self-hosted speech fallback), and the rest (about 1.2–1.5 GB) is left to the OS, nginx, Docker and page cache. Retention is 14 days for metrics, logs and traces.
+Memory budget on the 8 GB box: container limits add up to 5,536 MiB for what runs today, 1,120 MiB is held in reserve (the banking phase didn't need it; it is kept for a later Hindi voice or a self-hosted speech fallback), and the rest (about 1.2–1.5 GB) is left to the OS, nginx, Docker and page cache. Retention is 14 days for metrics, logs and traces.
 
 ## Cost of the choice
 - $40 a month from prepaid credit: about 5½ months covered, then $40 a month unless moved.
@@ -30,4 +30,4 @@ Memory budget on the 8 GB box: container limits add up to 5,504 MiB for what run
 - **A real bank:** its own cloud or region (data residency), at least two nodes, and monitoring from outside the box. The full path from 100 to 1,000,000 calls a month is in `docs/COST.md`, section 4.
 
 ## Revised 2 Dec 2026 (banking phase)
-The 1,152 MiB reserve stays unused after this phase. Policy search is BM25 in the agent process, about 0 MiB, and the new rate limiter's state is negligible (see [0007](0007-faq-lexical-retrieval.md)). We keep the reserve for a later Hindi voice or a speech fallback (see [0009](0009-language-scope.md)).
+The 1,120 MiB reserve stays unused after this phase. Policy search is BM25 in the agent process, about 0 MiB, and the new rate limiter's state is negligible (see [0007](0007-faq-lexical-retrieval.md)). We keep the reserve for a later Hindi voice or a speech fallback (see [0009](0009-language-scope.md)).

@@ -3,7 +3,7 @@
 Alert `vba-demo-cap` (warning). Dashboard: [Calls, Banking row, Demo tokens (panel 115)](http://localhost:3300/d/vba-calls?viewPanel=115).
 
 ## What it means
-The web service refused at least one token request in the last 10 minutes because the daily demo call cap (`DEMO_CALLS_PER_DAY`, default 300 per Asia/Kolkata day, all visitors together) was used up. Those visitors cannot start a call until the day rolls over or the cap is raised. It fires with no delay, and stays quiet when there is no data.
+The web service refused at least one token request in the last 10 minutes because the daily demo call cap (`DEMO_CALLS_PER_DAY`, default 100 per Asia/Kolkata day, all visitors together) was used up. Those visitors cannot start a call until the day rolls over or the cap is raised. It fires with no delay, and stays quiet when there is no data.
 
 ## First look
 - Rejections by reason: `sum by (reason) (increase(web_token_rejected_total[1h]))`. This alert is only `reason="daily_cap"`.

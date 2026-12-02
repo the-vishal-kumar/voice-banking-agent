@@ -141,7 +141,7 @@ async def token(request: Request):
     ist = datetime.now(IST)
     if _daily["day"] != ist.date():
         _daily.update(day=ist.date(), n=0)
-    if _daily["n"] >= _int_env("DEMO_CALLS_PER_DAY", 300):
+    if _daily["n"] >= _int_env("DEMO_CALLS_PER_DAY", 100):
         midnight = (ist + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         _reject(
             "daily_cap",

@@ -2,6 +2,8 @@
 
 Rates are copied from docs/COST.md section 2 (prices checked 1 Dec 2026). Change them there first, then here.
 OpenAI's cached-input rate is not in COST.md; $0.10 per M is OpenAI's published gpt-4.1-mini rate.
+gpt-6-luna (wired as an alternative fallback, OPENAI_MODEL=gpt-6-luna): $0.10 per M input, $0.01 cached, $0.50 output,
+from third-party price pages that agree; OpenAI's own page could not be confirmed (COST.md section 2).
 """
 
 import logging
@@ -14,6 +16,7 @@ PRICES: dict[tuple[str, str], dict[str, float]] = {
     ("deepgram", "nova-3"): {"stt_second": 0.0048 / 60},
     ("deepgram", "aura-2"): {"tts_char": 0.030 / 1000},  # any aura-2 voice
     ("groq", "openai/gpt-oss-120b"): {"input": 0.33 * PER_M, "cached": 0.165 * PER_M, "output": 0.71 * PER_M},
+    ("openai", "gpt-6-luna"): {"input": 0.10 * PER_M, "cached": 0.01 * PER_M, "output": 0.50 * PER_M},
     ("openai", "gpt-4.1-mini"): {"input": 0.40 * PER_M, "cached": 0.10 * PER_M, "output": 1.60 * PER_M},
 }
 _warned: set[tuple[str, str]] = set()

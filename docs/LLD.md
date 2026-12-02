@@ -165,7 +165,7 @@ FastAPI on psycopg's connection pool (1 to 10 connections, autocommit, `corebank
 | 422 `{"detail":"invalid request"}` | a bad body | `bad_request` |
 | 401 | `DEMO_ACCESS_CODE` is set and the code is missing or wrong | |
 | 429 with `Retry-After` | more than `DEMO_TOKENS_PER_MIN_PER_IP` tokens (default 6) in 60 seconds from one client IP | |
-| 429 with `Retry-After` | `DEMO_CALLS_PER_DAY` tokens (default 300) already issued today, all callers together | `daily_cap` |
+| 429 with `Retry-After` | `DEMO_CALLS_PER_DAY` tokens (default 100) already issued today, all callers together | `daily_cap` |
 
 The client IP is the last entry of `X-Forwarded-For`, which nginx sets. A request with no such header, as in local use, is exempt from the per-IP limit. Only a 200 counts toward the daily cap. The day is the IST day, using a fixed +05:30 offset because the image may have no tzdata. Every response carries security headers (HSTS only over https). There is no CORS. Metrics: `web_token_issued_total` and `web_token_rejected_total{reason}`.
 
@@ -353,6 +353,8 @@ A turn that code handles (`StopResponse`) returns before the user message is ins
 - It counts the turn as failed or not; an empty reply is failed. This feeds `Call.finish` and the offer of a colleague.
 
 Known limit: a preemptive reply that completes and is then discarded still passes through `llm_reply`, so it can count a failed turn or a `number_redacted` event for a reply nobody heard. It is rare: a preemptive reply is usually cancelled mid-stream when the transcript moves on.
+
+**Round 2 of QA (2 Dec).** Any negation in a caller's answer (not, n't, never, nahi, mat) makes it a no: for a bank write, and for the date read-back, where it re-asks with no attempt spent. `dispute_cue` never fires on a question (how, what, why, will, is, should, a question mark) or a topic (safe, protect, alert, fee, EMI, interest, fraud). Lines that carry merchant names or descriptions are registered in `Call.notes` and reach the LLM as a note (`bank_note`), with any offer said after them kept. "Dispute the second one" picks that row from `Call.listed`, the transactions last read out. The agent starts with preemptive generation off (`Agent(turn_handling=...)`) and `on_state` turns it on at VERIFIED, so no LLM request is made before verification.
 
 **Disputes routed in code (QA round 1, D1).** Both LLMs often answered "Swiggy charged me twice" by reading the recent transactions, and the caller's "yes" then only reached the confirmation question, so no ticket was raised. After the injection and frustration checks, `Call.route` takes a plain dispute request from a verified caller with nothing pending: `dispute_cue` needs a money word plus a duplicate cue next to it ("charged twice", "double charge", "do baar ... kaat"), an unrecognised cue ("don't recognise", "didn't make", "fraud") or the word dispute with a named merchant, and never fires on a read request ("show", "read", "tell me", "what did I", "status"). It finds the spend(s) the way `raise_dispute` does and asks for a yes; with nothing found the LLM answers. A bank write (block or dispute) needs a word that only means yes (`write_answer`): a bare "ok", "ji" or "right" gets one `confirm_again`. A notice from the same turn (an item cancelled on a second unclear answer) is said before the routed line. `raise_dispute` also accepts a null merchant.
 
@@ -647,7 +649,7 @@ The Calls dashboard has a "Banking" row (panels 110 to 115): intents by result, 
 | `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | agent | empty | no check in our code. An empty Deepgram key makes the plugin raise when the session is built, so every call fails at join; an empty Groq or OpenAI key is sent and answered 401 (`auth_error`) |
 | `GROQ_MODEL`, `OPENAI_MODEL`, `TTS_VOICE` | agent | `openai/gpt-oss-120b`, `gpt-4.1-mini`, `aura-2-pandora-en` | also the `model` label values |
 | `DEMO_TOKENS_PER_MIN_PER_IP` | web | `6` | Tokens one client IP may get in 60 seconds; applies only to requests that carry `X-Forwarded-For` |
-| `DEMO_CALLS_PER_DAY` | web | `300` | Tokens issued per IST day, all callers together |
+| `DEMO_CALLS_PER_DAY` | web | `100` | Tokens issued per IST day, all callers together |
 | `DEMO_CALL_MAX_S` | agent | `300` | Longest a call may last, in seconds. A warning 30 s before; `0` means no limit |
 | `DEMO_ACCESS_CODE` | web | empty | When set, the call page must send this code with the phone. Empty means an open demo |
 | `PROMETHEUS_MULTIPROC_DIR` | agent | `/tmp/voice-banking-agent-metrics` | created by the compose command before Python starts |

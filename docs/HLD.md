@@ -304,9 +304,7 @@ sequenceDiagram
     Note over A,D: on VERIFIED, speech to text switches to multi (stt language), the date was read by en-IN
     C->>A: "Swiggy ne do baar paise kaat liye"
     A->>A: hear() has no date and nothing pending, screen() finds no injection or frustration cue
-    A->>G: chat completion, history scrubbed, nine tools
-    G-->>A: tool call raise_dispute(merchant "Swiggy", reason duplicate), any text dropped
-    Note over A,G: span llm.request, then span voice.tool with vba.pending true
+    A->>A: route(): a plain complaint ("do baar ... kaat"), not a question: handled in code, no LLM request
     A->>B: GET accounts, GET transactions per account (50 rows), GET cards, GET transactions per credit card
     B-->>A: rows, last 4 digits only
     A->>A: candidates(): the same merchant and amount within 24 hours, newer row wins
@@ -327,7 +325,7 @@ sequenceDiagram
 
 What to notice:
 
-- **The LLM chose the tool and two hints (merchant, reason); code did the rest.** The tool takes no transaction id. Code finds the row, so the model can't dispute a row it was never shown.
+- **Code routed it; the LLM was not asked.** Since QA's first round a plain dispute request (a money word with "twice", "do baar ... kaat", or "don't recognise") is found and confirmed in code, because both LLMs often read the transactions first and the caller's "yes" then reached only the confirmation question. A question ("why was I charged again for my EMI?") still goes to the LLM, which can call `raise_dispute` with two hints (merchant, reason). Neither path takes a transaction id: code finds the row, so nothing can dispute a row it was never shown.
 - **The tool only sets `pending`.** Even two `raise_dispute` calls in one turn write nothing. The write route is reached only from `hear()`, on a yes from a later turn.
 - **A no, or two answers that are neither,** cancels the item with a "kept" line (`dispute_cancelled`); the second unclear answer goes on to the LLM.
 - **If the bank says the spend already has an open dispute,** Vaani reads that ticket's last four digits instead (`dispute_exists`). Since the 2 Dec change the duplicate answer also carries `due_by`.
@@ -393,8 +391,8 @@ Defence in depth on the trace path: Alloy deletes `input.value`, `output.value`,
 
 - **A date the parser can't read.** The gate keys on what `dates.parse` and a four-digit check recognise. A date in a form the parser doesn't know (Hindi number words, for example) is not seen as a date and can reach the LLM like any other words. Hindi and Hinglish callers stay on `en-IN` speech to text until verified, which narrows this. Preemptive generation is no longer a gap: the framework's early request also passes `llm_node`, which makes none for a date turn.
 - **The injection detector is a list of English patterns.** It stops the common phrasings before any LLM call. A paraphrase, or Hindi, can get past it. What holds then is that no tool moves money, tools take no ids, and the number filter and templates sit after the model.
-- **Merchant names in the history.** Bank text never goes to the LLM as a tool result, but the spoken line `tx_item` carries the cleaned merchant name, and Vaani's spoken lines join the chat history. So a merchant name (letters, digits and `.&'-`, 30 characters) can reach the LLM in the next turn's history.
-- **Third parties see content.** Deepgram hears all caller audio; the LLM provider sees transcripts of non-date turns and Vaani's spoken lines, including balances, last 4 digits and merchant names, and the policy text a search returns. That is the residency problem in [COST.md section 6](COST.md#6-what-a-real-bank-deployment-adds).
+- **Merchant names stay out of the LLM.** Vaani's spoken lines join the chat history, so the lines that carry bank text (the recent transactions, a dispute confirmation) are replaced in every request by a note such as "[read out the caller's last five transactions]". "Dispute the second one" is resolved in code against the list last read out.
+- **Third parties see content.** Deepgram hears all caller audio; the LLM provider sees transcripts of non-date turns and Vaani's spoken lines, including balances and last 4 digits (not merchant names), and the policy text a search returns. That is the residency problem in [COST.md section 6](COST.md#6-what-a-real-bank-deployment-adds).
 - **Caller ID is chosen in the browser** from the demo list. The server only checks the number is one of the ten; a real deployment takes it from the phone network.
 
 ## 7. Non-functional picture
@@ -475,7 +473,7 @@ The aim is that a production problem can be explained from telemetry alone: a da
 - **One trace per call**: `voice.call` with `voice.turn`, `llm.request`, `voice.tool`, `faq.search` and `corebank.*` children; `traceparent` carries it into the core bank's server and database spans.
 - **Phoenix** gets only `voice.call` and `llm.request`: model, tokens, first-token time, tool names, never the prompt or reply.
 - **Retention** 14 days everywhere (metrics also capped at 1 GB).
-- **Memory**: container limits add up to 5504 MiB, with 1152 MiB of the 6656 MiB cap still unused after the banking phase. The phase added no container: the policy index is under 1 MiB per job process and the limiter state is a dict in the web process. The reserve stays for a later Hindi text-to-speech path or a self-hosted speech fallback ([decision 5](decisions/0005-hosting-and-capacity.md)).
+- **Memory**: container limits add up to 5536 MiB, with 1120 MiB of the 6656 MiB cap still unused after the banking phase. The phase added no container: the policy index is under 1 MiB per job process and the limiter state is a dict in the web process. The reserve stays for a later Hindi text-to-speech path or a self-hosted speech fallback ([decision 5](decisions/0005-hosting-and-capacity.md)).
 
 ## 8. Key decisions
 

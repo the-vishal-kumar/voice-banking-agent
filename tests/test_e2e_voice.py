@@ -88,6 +88,7 @@ async def call_and_listen(
     dob_words: str = "the twelfth of April, nineteen ninety",
     question: str = "What's my balance?",
     then: tuple[tuple[str, str], ...] = (),
+    after_dob: str = "help you today",
 ):
     from livekit import rtc
 
@@ -162,7 +163,7 @@ async def call_and_listen(
         try:
             await wait_for(transcript, "date of birth", 20)
             await say(source, await synthesise(http, f"My date of birth is {dob_words}."))
-            await wait_for(transcript, "help you today", 20)
+            await wait_for(transcript, after_dob, 20)
             await say(source, await synthesise(http, question))
             await wait_for(transcript, expected, 30)
             for answer, phrase in then:  # later caller turns, each waiting for its line
@@ -256,3 +257,57 @@ def test_dispute_by_voice(request_words):
     print(report)
     assert "i found swiggy" in heard, report
     assert "ticket number ends in" in heard or "already an open dispute" in heard, report
+
+
+@pytest.mark.parametrize(
+    ("phone", "dob_words", "request_words", "asked", "kept"),
+    [
+        ("+915000000003", ROHAN_DOB, "Swiggy charged me twice.", "raise a dispute", "i havent raised anything"),
+        (
+            "+915000000002",
+            "the third of September, nineteen ninety four",
+            "I lost my debit card.",
+            "this cant be undone",
+            "i havent blocked anything",
+        ),
+    ],
+)
+def test_negated_answer_writes_nothing_by_voice(phone, dob_words, request_words, asked, kept):
+    """QA round 2, N1: "That's not correct." to a dispute or a block is a no. Writes nothing, so it needs no reset."""
+    transcript, audio = asyncio.run(
+        call_and_listen(
+            asked, phone=phone, dob_words=dob_words, question=request_words, then=(("That's not correct.", kept),)
+        )
+    )
+    heard = normalise(" ".join(transcript))
+    report = f"\nVaani said: {' | '.join(transcript)}\nthe call audio: {' | '.join(audio)}"
+    print(report)
+    assert kept in heard, report
+    assert "ticket number" not in heard and "is now blocked" not in heard, report
+
+
+@MUTATES
+def test_read_back_by_voice_makes_no_llm_request_before_verification():
+    """V7 and V8: Fatima gives a wrong date, then a second one that is read back; "No." spends nothing; the right
+    date is read back and "Yes." verifies. Nothing before verification may reach the LLM: no preemptive request
+    either (checked in Tempo by the caller of this test: no llm.request span in the call). Mutates failed_auth until
+    the right date (reset by success, or make seed)."""
+    transcript, audio = asyncio.run(
+        call_and_listen(
+            "is that right",
+            phone="+915000000008",
+            dob_words="the first of January, nineteen ninety",
+            after_dob="didnt match",
+            question="The second of February, nineteen ninety one.",
+            then=(
+                ("No.", "date of birth again"),
+                ("The twenty second of July, nineteen ninety one.", "is that right"),
+                ("Yes.", "help you today"),
+            ),
+        )
+    )
+    heard = normalise(" ".join(transcript))
+    report = f"\nVaani said: {' | '.join(transcript)}"
+    print(report)
+    assert "i heard the first of january nineteen ninety" in heard, report
+    assert "help you today" in heard, report

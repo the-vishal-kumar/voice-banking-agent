@@ -79,7 +79,8 @@ services:
     volumes: [./ops/livekit/livekit.dev.yaml:/etc/livekit.yaml:ro]
     ports: ["127.0.0.1:7880:7880", "127.0.0.1:7881:7881", "127.0.0.1:7882:7882/udp"]
     restart: unless-stopped
-    deploy: { resources: { limits: { memory: 128m } } }
+    # 160m (was 128m): it peaked at 100.6 MiB after QA's voice runs on 2 Dec, just over limit / 1.3; 32 MiB from the reserve
+    deploy: { resources: { limits: { memory: 160m } } }
 
   agent:
     <<: *app
