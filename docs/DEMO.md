@@ -57,7 +57,7 @@ Shows: a dispute found and raised by code, a ticket number read back, the 30-day
 | Vaani | Asks for the date of birth. |
 | You | The twenty seventh of January, nineteen eighty eight. |
 | You | Swiggy charged me twice. |
-| Vaani | I found Swiggy, six hundred and forty-two rupees, on the thirtieth of November. Shall I raise a dispute on it? |
+| Vaani | I found Swiggy, six hundred and forty-two rupees, on the … Shall I raise a dispute on it? |
 | You | Yes, please. |
 | Vaani | Done. I've raised a dispute. Your ticket number ends in … We'll update you within thirty days. |
 
@@ -87,7 +87,7 @@ Shows: due dates spoken relative to today ("that's in three days"), answered in 
 | Vaani | Asks for the date of birth. |
 | You | The fifteenth of November, nineteen seventy nine. |
 | You | When is my home loan EMI due? |
-| Vaani | Your home loan EMI of … is due on the fifth of December, that's in … days. |
+| Vaani | Your home loan EMI of … is due on the …, that's in … days. |
 
 ## 6. Policy question: Vikram Joshi (answered from the bank's documents)
 

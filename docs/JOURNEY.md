@@ -142,7 +142,7 @@ Every approach we tried and dropped, why, and what replaced it. One row per dead
 | 3 Dec | Taking off only the part of her echo that livekit reported as played | That text is an estimate and can trail the real audio by a word, so the rest of her line ("To confirm," or "Please say yes") was read as the caller's yes and blocked a card (QA polish round) | Her echo is matched against her whole question line, before the gate decides a yes |
 | 3 Dec | Fixing the refused due-date question with tool and prompt wording only | The fallback model still answered "When is my home loan EMI due?" without the tool in 2 of 5 voice calls | A plain due-date question is answered in code, like a dispute request |
 | 3 Dec | Bare "it is" and "i do" as yes phrases | "It is okay" and "it is fine" then blocked a card, and "it is okay" can mean "no need" (QA polish round); bare "i am" had the same hole ("I am fine") | Only "yes it is", "yes i do", "yes i am", "i am sure" and the "correct" phrases |
-| 3 Dec | Asking again whenever a turn was only Vaani's own words, before the gate | The block question ends "Please say yes or no", so a caller's bare "Yes." was taken for her echo and asked again | Words are taken off only when the gate finds the whole turn unclear; a bare "Yes." is judged first, as before |
+| 3 Dec | Asking again whenever a turn was only Vaani's own words, before the gate | The block question ends "Please say yes or no", so a caller's bare "Yes." was taken for her echo and asked again | Her echo is taken off against her whole line on every pending-question turn, before the gate; a one-word match the gate already knows (a bare "Yes.") stays the caller's, and a refusal or question anywhere still wins |
 
 ## Tue 1 Dec 2026
 
