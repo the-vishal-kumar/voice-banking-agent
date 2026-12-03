@@ -2243,7 +2243,7 @@ def test_polish_her_read_back_date_without_hyphens_is_still_hers(said):
     assert bank.count("verify") == 1 or said.endswith("Yes"), said
 
 
-# --- end-call: Vaani ends the call on events (spec .triad/end-call, 10.1) -----------------------------------------
+# --- end-call: Vaani ends the call on events ---------------------------------------------------------
 
 from voice_banking_agent.agent.auth import HARD, closing  # noqa: E402
 
