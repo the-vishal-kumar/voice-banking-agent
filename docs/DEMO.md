@@ -12,7 +12,7 @@ One short call per use case Vaani supports, written to be spoken on https://phon
 - **One call is at most 5 minutes**, and the demo allows 100 calls a day. Vaani also ends a call earlier on her own: when you say goodbye ("that's all, thank you"), after about 33 seconds of silence (one "anything else?" in between), or on abuse after she has offered a colleague twice. Say a goodbye with no request in it.
 - **Screen:** the call page in one window; Grafana (Calls and Voice latency dashboards) and the traces site in another, for the last segment.
 
-Suggested video: scripts 1, 3, 4, 6, 8 and 10 in that order, about 7 minutes. The others are for reviewers or a longer cut.
+Suggested video: scripts 1, 3, 4, 6, 8 and 10 in that order, about 7 minutes. The others suit a longer cut.
 
 ---
 

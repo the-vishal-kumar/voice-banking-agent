@@ -77,7 +77,7 @@ class Bank:
     tickets: list = field(default_factory=list)
 
 
-# The ten callers reviewers use. Each one exercises a scenario; phone + date of birth logs in.
+# The ten demo callers. Each one exercises a scenario; phone + date of birth logs in.
 DEMO_CALLERS = [
     # name, phone, dob, language, city, note
     ("Aarav Sharma", "+915000000001", "1990-04-12", "en", "Bengaluru", "Balance and spends"),

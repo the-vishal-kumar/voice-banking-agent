@@ -148,7 +148,7 @@ Every approach we tried and dropped, why, and what replaced it. One row per dead
 
 ## Tue 1 Dec 2026
 
-**The brief.** One line: "Build a Voice AI Banking Customer Support Agent." The assignment is graded on engineering quality, architecture, product thinking, documentation and ownership, and the interview rounds after it dig into tradeoffs, production debugging from logs and metrics, and leadership. So the plan optimises for a system that's easy to inspect, not only one that demos well. Deadline: Thu 3 Dec, 23:59.
+**Why we built it.** A pet project: a voice AI support agent for a made-up bank, in one line, "Build a Voice AI Banking Customer Support Agent". We wanted to see how far a cascaded voice pipeline goes when the bank's rules live in code, and to build it the way a production system would be built: tradeoffs written down, a production issue debuggable from logs and metrics alone, every decision recorded. So the plan optimises for a system that's easy to inspect, not only one that demos well.
 
 **The plan (afternoon).** Before any code, we wrote down what to build, in what order, and what to skip:
 - A cascaded pipeline (speech to text → LLM → text to speech) instead of one speech-to-speech model, so identity checks and bank rules sit in code between hearing and acting ([decision 1](decisions/0001-cascaded-pipeline.md)).

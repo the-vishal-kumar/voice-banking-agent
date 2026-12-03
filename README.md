@@ -2,6 +2,8 @@
 
 Vaani answers the phone for **Gyaan Bank**, a fictional bank: it checks who's calling, tells them their balance and recent spends, blocks a lost card, raises a dispute, reads out bill and EMI due dates, answers policy questions, and hands over to a human with a summary when it should. Vaani replies in English. Hindi and Hinglish callers are understood once they have verified (speech to text switches to multilingual); replies in Hindi are not built, because Deepgram's Aura-2 has no Hindi voice.
 
+Vaani is a pet project, built to see how far a voice pipeline goes when the bank's rules live in code, and built like a production system: observable, tested and with every decision written down.
+
 > Gyaan Bank and all its data are made up. No real bank, customer or card is involved.
 
 **Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
