@@ -415,14 +415,14 @@ async def reply_to(call, text: str, quiet: float = 3.0, timeout: float = 40) -> 
 
 
 def card_statuses() -> dict[int, str]:
-    _, who, ver = expected_balance()  # a fresh, correct verify: never spends an attempt
-    headers = {
-        "Authorization": f"Bearer {os.environ['CORE_BANK_TOKEN']}",
-        "x-call-id": f"e2e-{secrets.token_hex(6)}",
-        "x-customer-session": ver["session"],
-    }
+    """Aarav's card statuses, by a fresh correct verify (never spends an attempt) on one call id: the bank ties the
+    session to it."""
+    headers = {"Authorization": f"Bearer {os.environ['CORE_BANK_TOKEN']}", "x-call-id": f"e2e-{secrets.token_hex(6)}"}
     with httpx.Client(base_url=CORE_BANK, headers=headers, timeout=5) as c:
-        return {k["id"]: k["status"] for k in c.get(f"/v1/customers/{who['customer_id']}/cards").json()}
+        who = c.post("/v1/customers/lookup", json={"phone": AARAV}).json()
+        ver = c.post(f"/v1/customers/{who['customer_id']}/verify", json={"dob": AARAV_DOB}).json()
+        cards = c.get(f"/v1/customers/{who['customer_id']}/cards", headers={"x-customer-session": ver["session"]})
+        return {k["id"]: k["status"] for k in cards.json()}
 
 
 def test_caller_closes_by_voice():
