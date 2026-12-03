@@ -3,6 +3,7 @@
 #   scp ops/server/bootstrap.sh root@<server>:/root/ && ssh root@<server> bash /root/bootstrap.sh
 # Then: clone the repo to /root/voice-banking-agent, create .env (fresh secrets, ENV=production,
 # COMPOSE_FILE=compose.yaml:compose.prod.yaml), make up, make prod-nginx, make prod-cert, make prod-cert-hook.
+# Every step, EC2 included: docs/DEPLOY.md.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 

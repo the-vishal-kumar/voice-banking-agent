@@ -134,7 +134,7 @@ flowchart TB
 
 ### 4.1 Production
 
-One Vultr `vc2-4c-8gb` in Delhi NCR (4 vCPU, 8 GB, $40 a month), Ubuntu, Docker Compose project `voice-banking-agent`, files `compose.yaml` + `compose.prod.yaml` ([decision 5](decisions/0005-hosting-and-capacity.md)).
+One Vultr `vc2-4c-8gb` in Delhi NCR (4 vCPU, 8 GB, $40 a month), Ubuntu, Docker Compose project `voice-banking-agent`, files `compose.yaml` + `compose.prod.yaml` ([decision 5](decisions/0005-hosting-and-capacity.md)). Setting up a new server, step by step: [DEPLOY.md](DEPLOY.md).
 
 ```mermaid
 flowchart TB

@@ -40,12 +40,13 @@ LiveKit ──► agent: speech to text → LLM + tools → text to speech
 | `docs/DEMO.md` | Demo scripts: one short call per use case, with what to say, what Vaani says back and what to show on screen |
 | `tests/demo_record.py` | `make demo-record`: plays DEMO.md scripts 1 to 9 as the caller by voice and saves both sides as audio plus a transcript in `demo/recordings/` (reseed first; `DEMO_SCRIPT=N`; `WEB_URL` defaults to the production site, `WEB_URL=http://localhost:8200` for a local stack) |
 | `docs/decisions/` | Why each big choice was made, and when to revisit it |
+| `docs/DEPLOY.md` | Step by step: a fresh local start, a new server on Vultr or EC2 (DNS, bootstrap, `.env`, nginx and the certificate, the daily reseed), the routine redeploy, and every `.env` variable with its local and production value |
 | `docs/COST.md` | What a call costs, from 100 to 1,000,000 calls a month: assumptions, prices, levers, what a real bank adds, and how it compares with a human call centre |
 | `docs/JOURNEY.md` | How it was built, step by step: what we did, decided and fixed, in order, plus a table of every path we tried and dropped and what replaced it |
 
 ## Run it
 
-Needs Docker and [uv](https://docs.astral.sh/uv/).
+Needs Docker and [uv](https://docs.astral.sh/uv/). Step by step for a fresh clone, a new server (Vultr or EC2) and every `.env` variable: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ```bash
 make up
