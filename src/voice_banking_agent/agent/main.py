@@ -246,6 +246,7 @@ DOB_PLACEHOLDER = "[date of birth given; handled by code]"
 READBACK_PLACEHOLDER = "[date of birth read back; handled by code]"
 DOB_ARGUMENTS = '{"date_of_birth": "[given; handled by code]"}'
 _FOUR_DIGITS = re.compile(r"\d{4}")
+IDLE_AFTER_S = 15.0  # the caller and Vaani both silent this long: the framework sets the caller "away"
 
 
 def holds_dob(text: str) -> bool:
@@ -347,16 +348,21 @@ class Vaani(Agent):
             instructions=SYSTEM_PROMPT, tools=TOOLS, turn_handling={"preemptive_generation": {"enabled": False}}
         )
         self.templates: set[str] = set()  # lines spoken from templates, to tell template turns from LLM turns
+        self.hang_up = None  # set by entrypoint: starts hang_up(line) as a task
 
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
-        """Code first (3.11): the date path and a pending yes or no, then injection and money movement, then a
-        frustration cue. The LLM answers only what is left."""
+        """Code first (3.11): the date path, a pending yes or no and a closing turn, then abuse after both offers,
+        injection and money movement, then a frustration cue. The LLM answers only what is left."""
         call: Call = self.session.userdata
+        if call.end_reason:  # ending: a turn spoken during the goodbye gets no reply
+            raise StopResponse
         text = new_message.text_content or ""
         line = await call.hear(text, heard_ask(call))
         if (call.state is not State.VERIFIED and holds_dob(text)) or text in call.redact_texts:
             call.redact_texts.add(text)
             new_message.content = [DOB_PLACEHOLDER]  # history never keeps a date of birth
+        if line is None:
+            line = await call.abuse(text)
         if line is None:
             line = call.screen(text)
         if line is None:
@@ -373,6 +379,9 @@ class Vaani(Agent):
         cancel = getattr(getattr(self.session, "_activity", None), "_cancel_preemptive_generation", None)
         if cancel is not None:
             cancel()
+        if call.end_reason:
+            self.hang_up(call.finish(line))  # a task: awaiting playout inside this hook can deadlock
+            raise StopResponse
         if line in ASK_REST:
             # Half a date often means a breath at the comma ("the twelfth of April, | nineteen ninety"). Asking
             # at once talks over the rest, and on real calls that rest was then lost. Wait a moment: if the
@@ -385,10 +394,13 @@ class Vaani(Agent):
         self._say(call.finish(line))
         raise StopResponse
 
-    def _say(self, line: str) -> None:
-        if line:
-            self.templates.add(line)
-            track_ask(self.session.userdata, line, self.session.say(line))
+    def _say(self, line: str):
+        if not line:
+            return None
+        self.templates.add(line)
+        handle = self.session.say(line)
+        track_ask(self.session.userdata, line, handle)
+        return handle
 
     async def stt_node(self, audio, model_settings):
         """Speech to text, with Deepgram's segments lined up on the caller's speech.
@@ -419,6 +431,8 @@ class Vaani(Agent):
         """The one gate every LLM request passes, the preemptive one included (M1): while the caller is not
         verified, a turn holding a date of birth makes no request at all; every request's history is scrubbed."""
         call: Call = self.session.userdata
+        if call.end_reason:
+            return _no_reply()
         last = next((i for i in reversed(chat_ctx.items) if getattr(i, "role", None) == "user"), None)
         text = (last.text_content or "") if last is not None else ""
         if call.state is not State.VERIFIED and holds_dob(text):
@@ -721,7 +735,7 @@ def _watch_turns(session: AgentSession, vaani: Vaani, counts: dict) -> None:
 
     @session.on("user_state_changed")
     def _on_user(ev) -> None:
-        if ev.new_state == "listening":
+        if ev.new_state == "listening" and ev.old_state == "speaking":  # not away -> listening (reset_away_timer)
             marks["user_stopped"] = ev.speech_timestamp or ev.created_at
 
     @session.on("agent_state_changed")
@@ -836,9 +850,18 @@ def finish_call(call: Call, started: float, counts: dict, span: trace.Span, sess
             metrics.cost.labels(kind).inc(usd)
         metrics.call_cost.observe(total)
 
+        if call.end_reason:
+            end_reason = call.end_reason
+        elif session_ref.get("close_reason") == "participant_disconnected":
+            end_reason = "caller_hung_up"
+        else:
+            end_reason = "other"  # a job shutdown, a worker drain or an error
+        metrics.call_ends.labels(metrics.capped(end_reason, metrics.END_REASONS)).inc()
+
         llm_rows = [r for r in rows if r["kind"] == "llm"]
         summary = {
             "outcome": outcome,
+            "end_reason": end_reason,
             "duration_s": round(duration, 1),
             "turns": counts["turns"],
             "llm_turns": counts["llm_turns"],
@@ -926,6 +949,7 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=ctx.proc.userdata["vad"],
         # local VAD for turns and barge-in: no hosted turn detector or interruption model
         turn_handling={"turn_detection": "vad", "interruption": {"mode": "vad"}},
+        user_away_timeout=IDLE_AFTER_S,
     )
     _watch_turns(session, vaani, counts)
     session.on(
@@ -940,14 +964,24 @@ async def entrypoint(ctx: JobContext) -> None:
                 and telemetry.log(log, logging.INFO, "state", who=which, state=ev.new_state, turn=call.turn)
             ),
         )
-    session.on("close", lambda _ev: session_ref.setdefault("ended", time.monotonic()))
+
+    @session.on("close")
+    def _on_close(ev) -> None:
+        session_ref.setdefault("ended", time.monotonic())
+        session_ref.setdefault("close_reason", str(ev.reason.value))
 
     tasks: set[asyncio.Task] = set()
 
-    def on_result(payload: dict) -> None:  # one small JSON per event for the call page; never a date or amount
-        task = asyncio.create_task(_send_result(ctx.room, payload))
+    def keep(coro) -> None:
+        task = asyncio.create_task(coro)
         tasks.add(task)
         task.add_done_callback(tasks.discard)
+
+    def on_result(payload: dict) -> None:  # one small JSON per event for the call page; never a date or amount
+        keep(_send_result(ctx.room, payload))
+
+    vaani.hang_up = lambda line: keep(hang_up(ctx, session, vaani, line))
+    session.on("user_state_changed", lambda ev: on_away(session, vaani, ev))
 
     def on_state(state: State) -> None:
         vaani._turn_handling["preemptive_generation"] = {"enabled": state is State.VERIFIED}
@@ -965,6 +999,7 @@ async def entrypoint(ctx: JobContext) -> None:
     vaani.templates.add(line)
     handle = session.say(line)
     if call.ended:
+        call.end_reason = "bank_down" if call.bank_error else "unknown_caller"
         await handle.wait_for_playout()
         ctx.shutdown("no profile or bank down: call ended after the line")
         return
@@ -983,6 +1018,31 @@ async def _send_result(room, payload: dict) -> None:
         telemetry.log(log, logging.WARNING, "result not sent", kind=payload.get("kind"), error=type(err).__name__)
 
 
+async def hang_up(ctx: JobContext, session: AgentSession, vaani: Vaani, line: str) -> None:
+    """Play the end line in full, then end the job (call.end_reason already set by Call). Always started as a
+    task, never awaited in a hook or a tool."""
+    vaani.templates.add(line)
+    handle = session.say(line, allow_interruptions=False)
+    await handle.wait_for_playout()
+    ctx.shutdown(session.userdata.end_reason)
+
+
+def on_away(session: AgentSession, vaani: Vaani, ev) -> None:
+    """The caller went away (silent IDLE_AFTER_S while Vaani listened; a running tool holds the window off)."""
+    call: Call = session.userdata
+    if ev.new_state != "away" or call.end_reason or call.ended or session.agent_state != "listening":
+        return
+    line = call.on_away()
+    if call.end_reason:
+        vaani.hang_up(line)
+        return
+    handle = vaani._say(line)
+    if handle is not None:
+        # livekit-agents 1.9 never restarts the away window while the caller stays away: after this line, back
+        # to listening, so a second silence can be seen
+        handle.add_done_callback(lambda _h: session.reset_away_timer())
+
+
 async def _call_cap(ctx: JobContext, session: AgentSession, vaani: Vaani, on_result) -> None:
     """Public-demo cap (3.8): a warning 30 s before DEMO_CALL_MAX_S, then a goodbye and the end of the call."""
     limit = int(os.environ.get("DEMO_CALL_MAX_S", "300") or 0)
@@ -990,12 +1050,17 @@ async def _call_cap(ctx: JobContext, session: AgentSession, vaani: Vaani, on_res
         return
     warn_at = max(limit - 30, 0)
     await asyncio.sleep(warn_at)
+    if session.userdata.end_reason:  # Vaani is already ending the call
+        return
     if warn_at:
         metrics.avoided.labels("other").inc()
         vaani.templates.add(LINES["time_warning"])
         session.say(LINES["time_warning"])
         on_result({"kind": "call_limit", "seconds_left": limit - warn_at})
     await asyncio.sleep(limit - warn_at)
+    if session.userdata.end_reason:
+        return
+    session.userdata.end_reason = "demo_cap"
     metrics.avoided.labels("other").inc()
     vaani.templates.add(LINES["time_up"])
     handle = session.say(LINES["time_up"], allow_interruptions=False)

@@ -11,13 +11,13 @@
     },
     {
       "file": "src/voice_banking_agent/agent/metrics.py",
-      "line": 112,
+      "line": 114,
       "title": "_zero_init: every series starts at zero",
       "description": "A counter series that first appears at 1 reads as `increase() = 0`, which would hide the first lock or fallback after a restart. Every valid label pair is created at import. No label names a call, user or process (decision 0003), so the series count is bounded by construction under the 450 cap; test A18 pins the series added and every label value."
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 759,
+      "line": 773,
       "title": "record_turn: histogram, span and log line together",
       "description": "The same numbers go to the histograms, a `voice.turn` span back-dated to its real width, and a `turn` log line. Span attributes are whole milliseconds, because a TraceQL query like `> 1800` won't match a float."
     },
@@ -35,7 +35,7 @@
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 891,
+      "line": 914,
       "title": "set_tracer_provider: the framework's spans never leave",
       "description": "The framework's own spans carry transcripts and tool arguments, so it gets a tracer provider with no exporter. Only our spans, which hold counts, names and ids but no caller content, are exported."
     },
@@ -53,7 +53,7 @@
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 800,
+      "line": 814,
       "title": "finish_call: the call's one shutdown step",
       "description": "Runs once, in a fixed order: outcome, duration (to the caller leaving, not the job's end), usage and cost, the metrics, the root span's attributes, the `call ended` log line, a span flush, and the call id cleared last so the lines above still carry it. It is registered before the agent connects, so a call that fails early is still counted with an outcome."
     },

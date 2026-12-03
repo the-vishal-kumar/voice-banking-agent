@@ -58,12 +58,14 @@ GUARDRAILS = {
 HANDOFF_REASONS = ("request", "frustration", "repeated_failure", "locked")
 AVOIDED_REASONS = ("greeting", "auth", "balance", "handoff", "error", "intent", "guardrail", "other")
 AUTH_RESULTS = ("ok", "mismatch", "locked", "invalid", "readback_no")
+END_REASONS = ("caller_closed", "idle", "abuse", "demo_cap", "caller_hung_up", "unknown_caller", "bank_down", "other")
 intents = Counter("voice_intents", "Banking intents by result", ["intent", "result"])
 guardrails = Counter("voice_guardrail_events", "Guardrail events", ["kind", "by"])
 handoffs = Counter("voice_handoffs", "Handoffs to a colleague", ["reason"])
 
 calls_started = Counter("voice_calls_started", "Calls the agent joined")
 calls = Counter("voice_calls", "Finished calls", ["outcome"])
+call_ends = Counter("voice_call_ends", "Finished calls by why they ended", ["reason"])
 call_duration = Histogram(
     "voice_call_duration_seconds", "Call duration", ["outcome"], buckets=(10, 30, 60, 120, 180, 300, 600, 900)
 )
@@ -129,6 +131,8 @@ def _zero_init() -> None:
             guardrails.labels(kind, by)
     for reason in HANDOFF_REASONS:
         handoffs.labels(reason)
+    for reason in END_REASONS:
+        call_ends.labels(reason)
     for outcome in OUTCOMES:
         calls.labels(outcome)
         call_duration.labels(outcome)

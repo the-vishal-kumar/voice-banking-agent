@@ -796,6 +796,67 @@
       }
     },
     {
+      "id": 13,
+      "type": "piechart",
+      "title": "End reasons",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "links": [
+            {
+              "title": "Logs for this window",
+              "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22p%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22loki%22%7D%2C%22expr%22%3A%22%7Bproject%3D~%5C%22voice-banking-agent.%2A%5C%22%2C%20service%3D~%5C%22${service:regex}%5C%22%7D%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D",
+              "targetBlank": true
+            },
+            {
+              "title": "Traces for this window",
+              "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22p%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22tempo%22%7D%2C%22query%22%3A%22%7Bname%3D%5C%22voice.call%5C%22%7D%22%2C%22queryType%22%3A%22traceql%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D",
+              "targetBlank": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (increase(voice_call_ends_total[$__range]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "{{reason}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "values": [
+            "value"
+          ]
+        },
+        "pieType": "pie"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
       "id": 12,
       "type": "table",
       "title": "Recent calls",
@@ -834,6 +895,7 @@
                 "ts",
                 "call_id",
                 "outcome",
+                "end_reason",
                 "duration_s",
                 "turns",
                 "cost_usd",
@@ -868,10 +930,11 @@
               "ts": 0,
               "call_id": 1,
               "outcome": 2,
-              "duration_s": 3,
-              "turns": 4,
-              "cost_usd": 5,
-              "trace_id": 6
+              "end_reason": 3,
+              "duration_s": 4,
+              "turns": 5,
+              "cost_usd": 6,
+              "trace_id": 7
             }
           }
         }
@@ -961,7 +1024,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 41,
         "w": 24,
         "h": 10
       }
@@ -974,7 +1037,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 51,
         "w": 24,
         "h": 1
       }
@@ -1005,7 +1068,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 52,
         "w": 24,
         "h": 9
       }
@@ -1065,7 +1128,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 53,
+        "y": 61,
         "w": 24,
         "h": 8
       }
@@ -1078,7 +1141,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 61,
+        "y": 69,
         "w": 24,
         "h": 1
       }
@@ -1135,7 +1198,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 62,
+        "y": 70,
         "w": 12,
         "h": 9
       }
@@ -1192,7 +1255,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 62,
+        "y": 70,
         "w": 12,
         "h": 9
       }
@@ -1253,7 +1316,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 71,
+        "y": 79,
         "w": 8,
         "h": 8
       }
@@ -1328,7 +1391,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 71,
+        "y": 79,
         "w": 6,
         "h": 8
       }
@@ -1395,7 +1458,7 @@
       },
       "gridPos": {
         "x": 14,
-        "y": 71,
+        "y": 79,
         "w": 10,
         "h": 8
       }

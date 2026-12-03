@@ -29,19 +29,19 @@
     },
     {
       "file": "src/voice_banking_agent/agent/auth.py",
-      "line": 568,
+      "line": 660,
       "title": "Call._gate: the state check every read shares",
       "description": "LOCKED gets the still-locked line (and an offer of a colleague), HANDED_OFF repeats the handoff reference, and anything short of VERIFIED with a session gets 'need to verify'. None of these reaches the bank."
     },
     {
       "file": "src/voice_banking_agent/agent/auth.py",
-      "line": 805,
+      "line": 910,
       "title": "Call.balance: gate, read, template",
       "description": "Gate, then the accounts read with the session, then `balance_line` builds the sentence. The intent is counted (`voice_intents_total{intent=balance}`) and the line counts as an LLM call avoided."
     },
     {
       "file": "src/voice_banking_agent/agent/auth.py",
-      "line": 579,
+      "line": 671,
       "title": "Call._bank: one error path for session reads",
       "description": "A 401 means the session expired, belongs to another call, or the core bank restarted: the session is dropped, the state goes back to UNVERIFIED and the caller hears the reverify line. Any other error speaks the bank-down line and keeps the state. `ok_status` lets the block write treat a 409 (expired card) as an answer rather than an outage."
     },
@@ -53,19 +53,19 @@
     },
     {
       "file": "src/voice_banking_agent/agent/auth.py",
-      "line": 819,
+      "line": 924,
       "title": "Call.transactions: code picks the account",
       "description": "Code chooses the account or credit card; the model only says which kind. Five rows are read with day, merchant, amount and direction. The rows are kept in `listed` for 'dispute the second one', and the spoken line is registered with `_note`, so the LLM's copy of the history says '[read out the caller's last five transactions]' instead of merchant names, which are bank text (decision 0008)."
     },
     {
       "file": "src/voice_banking_agent/agent/speech.py",
-      "line": 196,
+      "line": 208,
       "title": "rupees_in_words: lakh and crore",
       "description": "Amounts are read the Indian way: crore, lakh, thousand, hundred, then paise, so 125150.46 becomes 'one lakh, twenty-five thousand, one hundred and fifty rupees and forty-six paise'. Writing the words in code means the speech engine never chooses a digit grouping, and no long digit run is ever spoken."
     },
     {
       "file": "src/voice_banking_agent/agent/speech.py",
-      "line": 258,
+      "line": 270,
       "title": "date_words: dates said, not printed",
       "description": "'the twelfth of April', with the year only when it isn't this year. `relative_day` and `tx_day` next to it add 'that's in three days' and 'yesterday'. Bank timestamps are turned into India dates with a fixed +05:30 offset (`auth._ist_date`), because the slim image may have no tzdata."
     },
@@ -77,13 +77,13 @@
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 322,
+      "line": 323,
       "title": "scrub: what the LLM sees of the history",
       "description": "Every request gets a scrubbed copy: date-of-birth turns become a placeholder, read-back lines another, lines with merchant names become their note (`bank_note`), and any `verify_date_of_birth` arguments are replaced. So after a transactions turn the model knows a list was read but not what was on it. Test `test_n3_no_merchant_or_description_reaches_the_llm` pins it."
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 502,
+      "line": 516,
       "title": "drop_text_on_tool_turns: the model never talks over a tool",
       "description": "Text the model writes next to a tool call is dropped, so only the tool's line is heard; trusting the prompt for this failed on an early test call (JOURNEY, 'Paths that didn't work', 1 Dec). A plain text reply is held to the end of the stream and checked by `Call.llm_reply` before it is spoken. Each request gets one `llm.request` span with counts and names, never content."
     }

@@ -111,6 +111,12 @@ LINES = {
     "time_warning": "This demo call ends in thirty seconds.",
     "time_up": "That's the end of the time for this demo call. Thank you for calling Gyaan Bank. Goodbye.",
     "kyc_due": "Your KYC update is overdue. You can update it in the Gyaan Bank app or at any branch.",
+    "goodbye": "Thank you for calling Gyaan Bank. Goodbye.",
+    "end_now": "I'll end the call now. Thank you for calling Gyaan Bank. Goodbye.",
+    "idle_check": "Is there anything else I can help you with?",
+    "idle_dob": "Are you still there? Please tell me your date of birth.",
+    "idle_yes": "Sure, what can I help you with?",
+    "offer_again": "Would you like me to connect you to a colleague?",
 }
 # The fixed (F) sentences of each line: no name, number, date or merchant, so each can be cached as audio later.
 # Lines with no F sentence are absent.
@@ -160,6 +166,12 @@ FIXED = {
     "time_warning": ("This demo call ends in thirty seconds.",),
     "time_up": ("That's the end of the time for this demo call. Thank you for calling Gyaan Bank. Goodbye.",),
     "kyc_due": ("Your KYC update is overdue. You can update it in the Gyaan Bank app or at any branch.",),
+    "goodbye": ("Thank you for calling Gyaan Bank. Goodbye.",),
+    "end_now": ("I'll end the call now. Thank you for calling Gyaan Bank. Goodbye.",),
+    "idle_check": ("Is there anything else I can help you with?",),
+    "idle_dob": ("Are you still there? Please tell me your date of birth.",),
+    "idle_yes": ("Sure, what can I help you with?",),
+    "offer_again": ("Would you like me to connect you to a colleague?",),
 }
 _ITEM = "Your {kind} account ending {last4} has {amount}."
 

@@ -85,6 +85,7 @@ What works today:
 - Refusals: investment or other advice, off-topic questions, moving money, and attempts to change Vaani's rules each get a short fixed decline. Nothing here can move money.
 - Languages: Vaani speaks English. Hindi and Hinglish callers are heard in their own words after verification (Rohan, Meera, Vikram and Fatima).
 - Anything else gets a short answer saying what Vaani can help with today.
+- How a call ends: Vaani ends it when you close ("that's all", "bye"), after two silences of 15 seconds each, or on abuse after both offers of a colleague. Code decides each one, never the LLM, and a goodbye with a request in it never ends the call. The demo cap still ends a call at 5 minutes.
 
 Try **Ananya Reddy** for the locked path (say "yes" to the offer of a colleague). If you lock someone else on purpose, `make seed` resets the bank. Don't lock Aarav: the voice test calls as him.
 

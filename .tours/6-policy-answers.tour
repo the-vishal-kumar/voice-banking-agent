@@ -47,19 +47,19 @@
     },
     {
       "file": "src/voice_banking_agent/agent/auth.py",
-      "line": 1084,
+      "line": 1189,
       "title": "Call.search_policy: a miss costs nothing",
       "description": "A miss speaks the fixed 'no information' line and returns no text, so there is no second LLM pass. A hit keeps the sources on the `Call` for the check that follows and sends a `source` card to the page. Policies are public, so this works before verification too."
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 316,
+      "line": 317,
       "title": "last_is_policy_search: which reply gets checked",
       "description": "Only a request whose last item is the search's own output is the second pass. A search cut off by a barge-in therefore can't leave its sources behind to judge a later, unrelated reply."
     },
     {
       "file": "src/voice_banking_agent/agent/auth.py",
-      "line": 533,
+      "line": 625,
       "title": "Call.llm_reply: the check before speaking",
       "description": "On the second pass, the answer is checked against the sources and the sources are cleared. A failure speaks `faq_unsure` and counts `faq_ungrounded`. Every text reply then passes the full-number filter, and an empty reply counts as a failed turn toward the offer of a colleague."
     },

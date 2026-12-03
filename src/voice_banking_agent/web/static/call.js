@@ -14,6 +14,7 @@ const T = {
   micPending: "Allow the microphone so Vaani can hear you",
   micDenied: "Microphone blocked. You can hear Vaani, but she can't hear you. Allow the microphone in your browser and call again.",
   ended: "Call ended",
+  endedByVaani: "Vaani ended the call",
   code: "Enter the access code",
   error: "Could not start the call. Try again in a moment.",
 };
@@ -27,6 +28,7 @@ let phase = "idle"; // idle | connecting | incall | ended | limited
 let callers = [];
 let endTimer = 0, limitTimer = 0, tick = 0, t0 = 0;
 let audioEls = [];
+let vaaniEnded = false;
 const segments = new Map();
 const shown = new Set();
 
@@ -83,7 +85,7 @@ function ended(r) {
   phase = "ended";
   setButton(false, false);
   select.disabled = false;
-  setStatus(T.ended);
+  setStatus(vaaniEnded ? T.endedByVaani : T.ended);
   setAlert("");
   endTimer = setTimeout(() => { if (phase === "ended") toIdle(); }, 3000);
 }
@@ -252,6 +254,9 @@ function addResult(d) {
         card("source", "Source: " + d.title, d.source, "source:" + d.source);
       }
       break;
+    case "call_end":
+      if (d.reason === "caller_closed" || d.reason === "idle" || d.reason === "abuse") vaaniEnded = true;
+      break;
     case "call_limit":
       if (typeof d.seconds_left === "number" && Number.isFinite(d.seconds_left) && d.seconds_left >= 0 && d.seconds_left <= 3600) {
         const old = shown.has("limit") && resultsEl.querySelector(".res.warn");
@@ -275,6 +280,7 @@ async function call() {
   if (phase !== "idle" && phase !== "ended") return;
   clearTimeout(endTimer);
   phase = "connecting";
+  vaaniEnded = false;
   button.disabled = select.disabled = true;
   setAlert("");
   setStatus(T.connecting);

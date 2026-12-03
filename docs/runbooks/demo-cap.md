@@ -13,6 +13,8 @@ The web service refused at least one token request in the last 10 minutes becaus
 - The web logs no line per rejection; the counter is the record: `sum by (reason) (increase(web_token_rejected_total[1d]))`. Issued tokens are logged as `token issued` with `customer_id` and `room` only: `{service="web"} | json | msg="token issued"`.
 - Real calls started: `sum(increase(voice_calls_total[1d]))` should be close to the tokens issued. Far fewer calls than tokens means tokens are being requested and not used.
 
+The agent's own five-minute call cap is a different limit. It shows as `voice_call_ends_total{reason="demo_cap"}`.
+
 ## Likely causes
 1. Real demand: the cap was sized too small for the day (a launch, a shared link).
 2. Abuse: a script requesting tokens in a loop (look for `rate_limit` rejections too).

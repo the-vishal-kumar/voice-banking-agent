@@ -77,7 +77,7 @@
     },
     {
       "file": "src/voice_banking_agent/agent/main.py",
-      "line": 1006,
+      "line": 1071,
       "title": "run: the agent's entry point",
       "description": "`python -m voice_banking_agent.agent` lands here. It refuses example secrets in production, then hands the `AgentServer` to LiveKit's CLI. Everything else in this file is set up per call; tour 2 follows one call from the token onward."
     }

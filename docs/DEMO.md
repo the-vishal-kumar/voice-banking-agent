@@ -9,7 +9,7 @@ One short call per use case Vaani supports, written to be spoken on https://phon
 - **Headphones on.** Without them Vaani hears herself through the microphone and stops mid-sentence.
 - **Let her finish.** Answer a confirmation question after she has asked it ("…Please say yes or no."). A yes said before she starts makes her ask again, and one said over her can be lost or mixed with her own voice.
 - **Say the date of birth naturally**, in one go: "the twelfth of April, nineteen ninety" or "12 April 1990".
-- **One call is at most 5 minutes**, and the demo allows 100 calls a day.
+- **One call is at most 5 minutes**, and the demo allows 100 calls a day. Vaani also ends a call earlier on her own: when you say goodbye ("that's all, thank you"), after about 33 seconds of silence (one "anything else?" in between), or on abuse after she has offered a colleague twice. Say a goodbye with no request in it.
 - **Screen:** the call page in one window; Grafana (Calls and Voice latency dashboards) and the traces site in another, for the last segment.
 
 Suggested video: scripts 1, 3, 4, 6, 8 and 10 in that order, about 7 minutes. The others are for reviewers or a longer cut.

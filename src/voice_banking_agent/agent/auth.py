@@ -74,7 +74,13 @@ _REASON = {
         ),
         "guardrail",
     ),
-    **dict.fromkeys(("offer_human", "time_warning", "time_up", "kyc_due"), "other"),
+    **dict.fromkeys(
+        (
+            "offer_human", "time_warning", "time_up", "kyc_due", "goodbye", "end_now", "idle_check", "idle_dob",
+            "idle_yes", "offer_again",
+        ),
+        "other",
+    ),
 }  # fmt: skip
 # parts of a line that are not lines of their own (no avoided count): items and add-ons inside one reply
 _PART = {
@@ -89,6 +95,8 @@ FAILED = {
 _DOB = re.compile(r"\d{4}-\d{2}-\d{2}")
 CONFIRM_FROM_LEFT = 2  # read the date back before sending it while this many attempts or fewer are left (M8, S1)
 MAX_OFFERS = 2
+# lines that offer a colleague or a block without _offer(): the next turn is an offer pending too (end-call 1)
+SOFT_OFFERS = {"faq_none", "faq_unsure", "decline_advice", "decline_unsupported", "dispute_offer_block"}
 
 
 def _words(*phrases: str) -> re.Pattern:
@@ -270,11 +278,12 @@ _GATE_WORDS = (
 )  # fmt: skip
 
 
-def unecho(text: str, line: str) -> str:
+def unecho(text: str, line: str, asking: set[str] = _ASKING) -> str:
     """The turn without its leading run of Vaani's own words: without headphones her question comes back through
     the caller's microphone and speech to text puts it before the answer ("Swiggy. Yes, please.", 2 Dec). Only the
     longest run of consecutive words of her line is taken off; the gate then judges the rest. A run never takes a
-    question or auxiliary word ("Is that correct", "Shall I go ahead" stay questions), and a lone yes word is kept."""
+    question or auxiliary word ("Is that correct", "Shall I go ahead" stay questions), and a lone yes word is kept.
+    asking: the words a run never takes; the idle question passes none, since all of it is a question."""
     # hyphens split on both sides: her "twenty-seventh" comes back from speech to text as "twenty seventh"
     said = [w for w in map(_bare, line.replace("-", " ").split()) if w]
     tokens = text.replace("-", " ").split()
@@ -282,12 +291,56 @@ def unecho(text: str, line: str) -> str:
     run = 0
     for i in range(len(said)):
         n = 0
-        while n < len(words) and i + n < len(said) and words[n] == said[i + n] and words[n] not in _ASKING:
+        while n < len(words) and i + n < len(said) and words[n] == said[i + n] and words[n] not in asking:
             n += 1
         run = max(run, n)
     if run == 1 and words[0] in _GATE_WORDS:  # one word the gate knows ("Yes.", "raise it") is the caller's
         run = 0
     return " ".join(tokens[run:])
+
+
+# The caller closes (end-call 2.1). The same inverted rule as the yes-gate: a turn closes only if the WHOLE turn is
+# close phrases and fillers, with at least one close phrase and no "?". "thanks, and what's my balance" never ends.
+_CLOSE = (
+    "bye", "bye bye", "goodbye", "good bye", "ok bye", "thats all", "that is all", "thats it", "that is it",
+    "thats everything", "nothing else", "nothing more", "no thanks", "no thank", "im done", "i am done", "all done",
+    "have a nice day", "have a good day", "take care",
+    "bas", "bas itna hi", "itna hi", "theek hai bas", "nahi bas", "aur kuch nahi",
+    "dhanyavaad", "dhanyavad", "dhanyawad", "shukriya", "alvida", "chalo bye",
+    "बस", "धन्यवाद", "शुक्रिया", "बाय", "अलविदा",
+)  # fmt: skip
+# leaving, not only closing: ends the call even with an offer of a colleague pending
+HARD = {"bye", "bye bye", "goodbye", "good bye", "ok bye", "chalo bye", "alvida", "बाय", "अलविदा"}
+_CLOSE_FILLER = set(
+    "thanks thank so much very a lot great good perfect cool fine ok okay alright right sure yes yeah yep "
+    "haan ji theek hai accha acha achha hmm hm uh um oh ah well and then for your the help it now "
+    "really appreciate vaani madam maam sir जी हाँ हां ठीक है".split()
+)
+_SOFT_NO = ("no", "nope", "nothing", "nahi", "nahin", "na", "kuch nahi", "नहीं", "नही")  # only after idle_check
+
+
+def closers(text: str, soft_no: bool = False) -> list[str] | None:
+    """The close phrases of a closing turn, longest first at each place, or None when the turn does not close."""
+    if "?" in text:
+        return None
+    plain = re.sub(r"\bthank you\b", "thanks", re.sub(r"['’`]", "", text.lower()))
+    words = [w for w in re.split(r"[^\w\u0900-\u0963\u0966-\u097f]+", plain) if w]
+    phrases = sorted((p.split() for p in (*_CLOSE, *(_SOFT_NO if soft_no else ()))), key=len, reverse=True)
+    found, i = [], 0
+    while i < len(words):
+        p = next((p for p in phrases if words[i : i + len(p)] == p), None)
+        if p is None:
+            if words[i] not in _CLOSE_FILLER:
+                return None
+            i += 1
+        else:
+            found.append(" ".join(p))
+            i += len(p)
+    return found or None
+
+
+def closing(text: str, soft_no: bool = False) -> bool:
+    return closers(text, soft_no) is not None
 
 
 # A plain due-date question is answered in code (QA polish round, 3 Dec): with Groq's daily tokens spent, the fallback
@@ -438,6 +491,10 @@ class Call:
         self._offer_turn = -10
         self.handoff_reason: str | None = None
         self._spoken: list[str] = []  # line keys said since the last finish(), to judge the turn
+        self._soft_offer_turn = -10  # the caller turn whose reply held a SOFT_OFFERS line
+        self.end_reason: str | None = None  # set once Vaani is ending the call: nothing else is said after
+        self.idle_strikes = 0  # away events since the last caller turn
+        self.idle_asked = False  # idle_check was asked: the next turn may close with a bare "no"
 
     # --- plumbing ------------------------------------------------------------------------------------------
 
@@ -453,6 +510,39 @@ class Call:
 
     def _offer(self, reason: str) -> None:
         self.offered, self._offer_turn = reason, self.turn
+
+    def _offer_open(self, turn: int) -> bool:
+        """An offer of a colleague (or a soft offer) awaits its answer in this caller turn."""
+        hard = self.offered and turn == self._offer_turn + 1 and self.state is not State.HANDED_OFF
+        return bool(hard) or turn == self._soft_offer_turn + 1
+
+    def _end(self, reason: str) -> None:
+        """Vaani ends the call after the line now said (main.hang_up). Only the reason is logged, never words."""
+        if self.end_reason is not None:
+            return
+        self.end_reason = reason
+        telemetry.log(log, logging.INFO, "call ending", reason=reason)
+        event("call_ending", reason=reason)
+        self._result({"kind": "call_end", "reason": reason})
+
+    def on_away(self) -> str:
+        """The caller was silent IDLE_AFTER_S while Vaani listened: the first time a nudge, the second time the end."""
+        if self.idle_strikes >= 1:
+            self._end("idle")
+            line = self._say("end_now")
+        else:
+            self.idle_strikes = 1
+            if self.pending is not None:
+                line = self.ask_line
+            elif self._offer_open(self.turn + 1):
+                line = self._say("offer_again")
+            elif self.state is State.UNVERIFIED:
+                line = self._say("idle_dob")
+            else:
+                self.idle_asked = True
+                line = self._say("idle_check")
+        self._spoken = []  # not a caller turn: never counts in the next finish()
+        return line
 
     def _result(self, payload: dict) -> None:
         if self.on_result:
@@ -512,6 +602,8 @@ class Call:
         reply, failed=True) counts toward the repeated-failure offer of a colleague, 2 in a row; any other line
         resets the count. Returns the line, with the offer added when it is due."""
         keys, self._spoken = self._spoken, []
+        if SOFT_OFFERS.intersection(keys):
+            self._soft_offer_turn = self.turn
         if failed is None:
             if not line:
                 return line
@@ -627,6 +719,8 @@ class Call:
         Returns the line to speak ("" for nothing), or None when the LLM should answer.
         """
         self.turn += 1
+        self.idle_strikes = 0
+        idle, self.idle_asked = self.idle_asked, False
         self.aside = None
         self.faq_sources = None  # a search answered (or abandoned) in an earlier turn
         if self.offered and self.turn == self._offer_turn + 1 and answer(text) == "no":
@@ -644,6 +738,17 @@ class Call:
                 return line
         if self.pending is not None:
             return await self._hear_answer(text)
+        if idle:  # the reply to idle_check; her own question can come back through the microphone
+            rest = unecho(text, LINES["idle_check"], asking=set())
+            if closing(rest, soft_no=True):
+                self._end("caller_closed")
+                return self._say("goodbye")
+            # a bare assent only: no action echo, so "yes, block my card" goes on to the LLM
+            return self._say("idle_yes") if _assent(rest, weak_is_yes=True, action="") == "yes" else None
+        found = closers(text)
+        if found and (not self._offer_open(self.turn) or HARD.intersection(found)):
+            self._end("caller_closed")
+            return self._say("goodbye")
         return None
 
     async def _hear_date(self, text: str) -> str | None:
@@ -1113,6 +1218,19 @@ class Call:
             self._offer("frustration")
             return self._say("offer_human")
         return None
+
+    async def abuse(self, text: str) -> str | None:
+        """Frustration after both offers of a colleague (or after a handoff): the handoff, then the end."""
+        if not FRUSTRATION.search(text) or self.end_reason is not None:
+            return None
+        if self.state not in (State.UNVERIFIED, State.VERIFIED, State.LOCKED, State.HANDED_OFF):
+            return None
+        if self.offers < MAX_OFFERS and self.state is not State.HANDED_OFF:
+            return None
+        self.offered = None  # request_human takes the reason frustration, not a stale offer's
+        line = await self.request_human("frustration")
+        self._end("abuse")
+        return f"{line} {self._say('end_now')}"
 
     def summary(self, reason: str) -> str:
         identity = {State.VERIFIED: "verified", State.LOCKED: "locked"}.get(self.state, "not verified")

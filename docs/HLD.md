@@ -16,7 +16,7 @@ Vaani answers the phone for Gyaan Bank, a made-up bank. Today a caller can:
 - ask a policy question (fees, disputes, lost cards, KYC, service hours) and get an answer from the bank's own policy documents, with its source shown on the call page;
 - ask for a person at any point, even when locked, and get a handoff ticket reference. Vaani also offers a colleague after a frustrated remark or two failed turns in a row, and the ticket carries a summary written by code.
 
-Vaani refuses financial advice, off-topic questions, anything that moves money, and any request to change her rules. No tool moves money. Small talk gets a short LLM answer. A demo call ends after five minutes.
+Vaani refuses financial advice, off-topic questions, anything that moves money, and any request to change her rules. No tool moves money. Small talk gets a short LLM answer. A demo call ends after five minutes. Vaani also ends a call herself when the caller closes ("that's all", "bye"), after two silences in a row, or on abuse after both offers of a colleague; code decides, never the LLM ([decision 11](decisions/0011-agent-ends-the-call.md)).
 
 **Language.** Replies are always in English. Callers who mix Hindi and English are understood once verified: speech to text switches to the multilingual model for `hi` and `hinglish` callers after the date of birth is checked, so the date always goes through the English parser ([decision 9](decisions/0009-language-scope.md)).
 
@@ -270,10 +270,16 @@ sequenceDiagram
     A->>D: balance template to Aura-2
     A->>L: Vaani speaks
     Note over A: voice.turn source template, turn histograms, llm_calls_avoided balance
-    C->>L: hang up
-    L-->>A: participant left, session closes
+    alt the caller hangs up
+        C->>L: hang up
+        L-->>A: participant left, session closes
+    else Vaani ends the call (caller closed, two silences, or abuse after both offers)
+        Note over A: Call.end_reason set, log "call ending", vba.result call_end
+        A->>L: end line, played without interruption
+        A->>A: playout done, job shuts down, session closes
+    end
     A->>A: finish_call (once)
-    Note over A: outcome resolved, voice_calls_total, duration, usage, cost, voice.call ends, log "call ended", spans flushed
+    Note over A: outcome resolved, voice_calls_total, duration, usage, cost, voice.call ends, log "call ended" with end_reason, voice_call_ends_total, spans flushed
 ```
 
 Where the telemetry goes:

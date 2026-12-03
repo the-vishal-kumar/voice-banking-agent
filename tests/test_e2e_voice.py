@@ -350,3 +350,179 @@ def test_yes_please_blocks_by_voice():
     heard = normalise(" ".join(transcript))
     print(f"\nVaani said: {' | '.join(transcript)}")
     assert "is now blocked" in heard, transcript
+
+
+# --- ending the call (end-call spec 10.2): Aarav throughout, only ever the correct date of birth ---
+
+AARAV_DOB_WORDS = "the twelfth of April, nineteen ninety"
+GOODBYE, IDLE_CHECK, END_NOW = (
+    "Thank you for calling Gyaan Bank. Goodbye.",
+    "anything else I can help you with",
+    "end the call now",
+)
+
+
+@contextlib.asynccontextmanager
+async def verified_call(phone: str = AARAV, dob_words: str = AARAV_DOB_WORDS):
+    async with voice_call(phone) as call:
+        await hear(call, "date of birth", 20)
+        await speak(call, f"My date of birth is {dob_words}.")
+        await hear(call, "help you today", 20)
+        yield call
+
+
+async def speak(call, text: str) -> None:
+    await say(call.source, await synthesise(call.http, text))
+
+
+async def hear(call, phrase: str, timeout: float, times: int = 1) -> None:
+    """Wait for Vaani's own words to contain `phrase` (`times` times); fail with what she did say."""
+    try:
+        if times == 1:
+            await wait_for(call.transcript, phrase, timeout)
+            return
+        deadline = time.monotonic() + timeout
+        while normalise(" ".join(call.transcript)).count(normalise(phrase)) < times:
+            if time.monotonic() > deadline:
+                raise TimeoutError(phrase)
+            await asyncio.sleep(0.2)
+    except TimeoutError:
+        pytest.fail(f"never heard {phrase!r} x{times} in {timeout} s. Vaani said: {' | '.join(call.transcript)}")
+
+
+async def hangs_up(call, timeout: float) -> None:
+    try:
+        await asyncio.wait_for(call.ended.wait(), timeout)
+    except TimeoutError:
+        pytest.fail(f"the call did not end within {timeout} s. Vaani said: {' | '.join(call.transcript)}")
+
+
+async def reply_to(call, text: str, quiet: float = 3.0, timeout: float = 40) -> None:
+    """Say `text`, then wait until Vaani has answered it and been quiet for `quiet` s (or the call ended)."""
+    before, deadline = len(call.transcript), time.monotonic() + timeout
+    await speak(call, text)
+    size, since = -1, time.monotonic()
+    while not call.ended.is_set():
+        now = time.monotonic()
+        if now > deadline:
+            pytest.fail(f"no reply to {text!r}. Vaani said: {' | '.join(call.transcript)}")
+        if len(call.transcript) > before:
+            if (total := sum(map(len, call.transcript))) != size:
+                size, since = total, now  # she is still talking
+            elif now - since >= quiet:
+                return
+        await asyncio.sleep(0.2)
+
+
+def card_statuses() -> dict[int, str]:
+    _, who, ver = expected_balance()  # a fresh, correct verify: never spends an attempt
+    headers = {
+        "Authorization": f"Bearer {os.environ['CORE_BANK_TOKEN']}",
+        "x-call-id": f"e2e-{secrets.token_hex(6)}",
+        "x-customer-session": ver["session"],
+    }
+    with httpx.Client(base_url=CORE_BANK, headers=headers, timeout=5) as c:
+        return {k["id"]: k["status"] for k in c.get(f"/v1/customers/{who['customer_id']}/cards").json()}
+
+
+def test_caller_closes_by_voice():
+    """Path 1: "That's all, thank you." after the balance is a goodbye, then the call drops."""
+    expected, _, _ = expected_balance()
+    rupees = re.match(r".*?\brupees?\b", expected).group(0)
+
+    async def run():
+        async with verified_call() as call:
+            await speak(call, "What's my balance?")
+            await hear(call, rupees, 30)
+            await asyncio.sleep(1)
+            await speak(call, "That's all, thank you.")
+            await hear(call, GOODBYE, 30)
+            await hangs_up(call, 10)
+
+    asyncio.run(run())
+
+
+def test_closing_plus_a_request_does_not_end_by_voice():
+    """ "Thanks, and what's my balance?" is a question: it is answered and the call stays up."""
+    expected, _, _ = expected_balance()
+    rupees = re.match(r".*?\brupees?\b", expected).group(0)
+
+    async def run():
+        async with verified_call() as call:
+            await speak(call, "Thanks, and what's my balance?")
+            await hear(call, rupees, 30)
+            await asyncio.sleep(3)
+            assert not call.ended.is_set(), f"the call ended. Vaani said: {' | '.join(call.transcript)}"
+            assert normalise(GOODBYE) not in normalise(" ".join(call.transcript))
+
+    asyncio.run(run())
+
+
+def test_idle_caller_is_asked_then_hung_up_on_by_voice():
+    """Path 2: after verifying, a silent caller hears the idle question (~15 s), then end_now (~15 s later)."""
+
+    async def run():
+        async with verified_call() as call:
+            await hear(call, IDLE_CHECK, 25)
+            await hear(call, END_NOW, 25)
+            await hangs_up(call, 15)
+
+    asyncio.run(run())
+
+
+def test_idle_question_answered_no_ends_by_voice():
+    """ "No, thank you." to the idle question is a goodbye, not a request."""
+
+    async def run():
+        async with verified_call() as call:
+            await hear(call, IDLE_CHECK, 25)
+            await asyncio.sleep(2)  # let her finish the question
+            await speak(call, "No, thank you.")
+            await hear(call, GOODBYE, 30)
+            await hangs_up(call, 10)
+
+    asyncio.run(run())
+
+
+def test_idle_with_a_question_pending_asks_again_and_blocks_nothing_by_voice():
+    """A silent caller with the card question open hears that question again (not the idle one), then end_now.
+    Never says yes, so no card is blocked (checked against the core bank)."""
+    before = card_statuses()
+
+    async def run():
+        async with verified_call() as call:
+            await speak(call, "I lost my debit card.")
+            await hear(call, "please say yes or no", 30)
+            await hear(call, "please say yes or no", 25, times=2)  # the same question, again
+            await hear(call, END_NOW, 25)
+            await hangs_up(call, 15)
+            return normalise(" ".join(call.transcript))
+
+    heard = asyncio.run(run())
+    assert "is now blocked" not in heard
+    assert normalise(IDLE_CHECK) not in heard, "a pending question is repeated, not swapped for the idle one"
+    assert card_statuses() == before, "a card changed status"
+
+
+@pytest.mark.xfail(strict=False, reason="the LLM may call request_human on an upset caller before the offers: timing")
+def test_abuse_after_the_offers_ends_the_call_by_voice():
+    """Path 4: two offers spent, then frustration gets the handoff line and end_now. Raises one handoff ticket for
+    Aarav (reset with make seed)."""
+
+    async def run():
+        async with verified_call() as call:
+            for turn in [
+                "This is useless.",  # offer 1
+                "What's my balance?",
+                "What's my balance?",
+                "This is stupid.",  # offer 2
+                "What's my balance?",
+                "What's my balance?",
+            ]:
+                await reply_to(call, turn)
+            await speak(call, "Nonsense.")
+            await hear(call, "passed your call to a colleague", 40)
+            await hear(call, END_NOW, 30)
+            await hangs_up(call, 15)
+
+    asyncio.run(run())

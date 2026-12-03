@@ -668,9 +668,32 @@ def scenario_dob_and_guardrails():
     return c.lines
 
 
+def scenario_end_call():
+    """The six lines of end-call: idle_check, idle_yes, goodbye, offer_again, idle_dob, end_now (twice)."""
+    c = Caller(rohan())
+    lines = [c.call.on_away()]  # idle_check
+    lines.append(c.hear("yes please"))  # idle_yes
+    lines += [c.call.on_away()]
+    lines.append(c.hear("no, that's all"))  # goodbye
+    c = Caller(rohan())
+    c.hear("this is useless")
+    lines.append(c.call.screen("this is useless"))  # offer_human
+    lines += [c.call.on_away(), c.call.on_away()]  # offer_again, then end_now (idle)
+    c = Caller(FakeBank(), verified=False)
+    lines.append(c.call.on_away())  # idle_dob
+    c = Caller(rohan())
+    for text in ("this is useless", "what's my balance", "what's my balance", "this is stupid"):
+        c.hear(text)
+        c.call.screen(text)
+    for text in ("what's my balance", "what's my balance", "nonsense"):
+        c.hear(text)
+    lines.append(run(c.call.abuse("nonsense")))  # handoff and end_now
+    return [line for line in lines if line]
+
+
 SCENARIOS = [
     scenario_rohan, scenario_meera, scenario_kabir, scenario_arjun, scenario_sneha, scenario_vikram,
-    scenario_dob_and_guardrails,
+    scenario_dob_and_guardrails, scenario_end_call,
 ]  # fmt: skip
 
 
@@ -1198,11 +1221,11 @@ def test_a15_a_verified_turn_keeps_its_text(monkeypatch):
 # --- A18 metrics ---------------------------------------------------------------------------------------------------
 
 
-def test_a18_the_new_metrics_add_exactly_62_series():
+def test_a18_the_new_metrics_add_exactly_70_series():
     # prometheus_client also exposes a "<name>_created" sample per series in single-process mode; they are not
     # series the dashboards or the 450 cap count, so they are left out here.
     samples = [s for family in REGISTRY.collect() for s in family.samples if not s.name.endswith("_created")]
-    counters = ("voice_intents_total", "voice_guardrail_events_total", "voice_handoffs_total")
+    counters = ("voice_intents_total", "voice_guardrail_events_total", "voice_handoffs_total", "voice_call_ends_total")
     new_tools, new_avoided = ("read", "write"), ("intent", "guardrail", "other")
     mine = [
         s
@@ -1212,7 +1235,7 @@ def test_a18_the_new_metrics_add_exactly_62_series():
         or (s.name == "voice_auth_attempts_total" and s.labels["result"] == "readback_no")
         or (s.name == "llm_calls_avoided_total" and s.labels["reason"] in new_avoided)
     ]
-    assert len(mine) == 62
+    assert len(mine) == 70  # 62, and the 8 end reasons
     for tool in new_tools:  # 11 buckets (10 and +Inf) + sum + count
         assert sum(s.labels.get("tool") == tool for s in mine) == 13
 
@@ -1240,6 +1263,9 @@ def test_a18_no_label_value_outside_the_spec_sets():
     }  # fmt: skip
     assert {dict(x)["reason"] for x in labels("voice_handoffs_total")} == {
         "request", "frustration", "repeated_failure", "locked",
+    }  # fmt: skip
+    assert {dict(x)["reason"] for x in labels("voice_call_ends_total")} == {
+        "caller_closed", "idle", "abuse", "demo_cap", "caller_hung_up", "unknown_caller", "bank_down", "other",
     }  # fmt: skip
     assert {dict(x)["result"] for x in labels("voice_auth_attempts_total")} == {
         "ok", "mismatch", "locked", "invalid", "readback_no",
@@ -1281,10 +1307,11 @@ def test_call_cap_warns_then_ends_the_call(monkeypatch, limit, sleeps):
         return Handle()
 
     monkeypatch.setattr(agent_main.asyncio, "sleep", fake_sleep)
-    session = SimpleNamespace(say=speak)
+    session = SimpleNamespace(say=speak, userdata=SimpleNamespace(end_reason=None))
     vaani = SimpleNamespace(templates=set())
     ctx = SimpleNamespace(shutdown=lambda reason: ended.append(reason))
     asyncio.run(agent_main._call_cap(ctx, session, vaani, results.append))
+    assert session.userdata.end_reason == "demo_cap"
     assert slept == sleeps
     warn = [LINES["time_warning"]] if sleeps[0] else []
     assert spoken == [*warn, LINES["time_up"], "played"]
@@ -2214,3 +2241,517 @@ def test_polish_her_read_back_date_without_hyphens_is_still_hers(said):
     bank, c, _ = readback_after_a_miss(1)
     hear_over(c, said, None)
     assert bank.count("verify") == 1 or said.endswith("Yes"), said
+
+
+# --- end-call: Vaani ends the call on events (spec .triad/end-call, 10.1) -----------------------------------------
+
+from voice_banking_agent.agent.auth import HARD, closing  # noqa: E402
+
+MUST_END = [
+    "bye", "Goodbye.", "ok bye", "That's all, thank you.", "thank you, that's all", "Nothing else.", "No thanks.",
+    "That's it, thanks a lot.", "bas", "theek hai bas", "dhanyavaad", "Thank you so much, bye bye.", "शुक्रिया",
+    "accha theek hai, bas", "thanks for your help, goodbye",
+]  # fmt: skip
+MUST_NOT_END = [
+    "thanks, and what's my balance", "that's all for the balance, now block my card", "bye the way my card is lost",
+    "no thanks, I want to raise a dispute", "bas, balance batao",
+    "Is that all?", "that's it?", "Is that all you can do",
+    "thank you", "thanks", "ok", "theek hai", "yes", "no",
+    "don't hang up", "wait, bye", "not bye",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("text", MUST_END)
+def test_e1_closing_ends(text):
+    assert closing(text)
+
+
+@pytest.mark.parametrize("text", MUST_NOT_END)
+def test_e1_closing_does_not_end(text):
+    assert not closing(text)
+
+
+@pytest.mark.parametrize("text", ["no", "nothing", "nahi"])
+def test_e1_a_bare_no_closes_only_with_soft_no(text):
+    assert closing(text, soft_no=True) and not closing(text)
+
+
+@pytest.mark.parametrize("text", ["nope, thanks", "No.", "no, that's all"])
+def test_e1_soft_no_with_thanks_or_a_close_ends(text):
+    assert closing(text, soft_no=True)
+
+
+def test_e1_a_no_with_a_request_never_closes():
+    assert not closing("no, what's my balance", soft_no=True)
+
+
+def test_e1_hard_words_are_close_phrases():
+    assert all(closing(w) for w in HARD)
+
+
+def turn(c: Caller, text: str):
+    """One caller turn as on_user_turn_completed runs it: hear, then abuse, then screen."""
+    line = c.hear(text)
+    if line is None:
+        line = run(c.call.abuse(text))
+        if line is None:
+            line = c.call.screen(text)
+        if line:
+            c.lines.append(line)
+    return line
+
+
+def test_e2_a_closing_turn_ends_with_goodbye():
+    c = Caller(rohan())
+    assert c.hear("that's all, thank you") == LINES["goodbye"]
+    assert c.call.end_reason == "caller_closed"
+    assert c.results[-1] == {"kind": "call_end", "reason": "caller_closed"}
+
+
+def test_e2_a_pending_block_takes_the_closing_turn_as_no_answer():
+    bank = rohan()
+    c = Caller(bank)
+    c.hear("I lost my card")
+    c.tool(c.call.block_card("debit"))
+    assert c.hear("that's all, thank you") == LINES["confirm_again"]
+    assert c.call.end_reason is None and bank.count("block") == 0
+
+
+def test_e2_a_pending_dispute_or_date_blocks_every_closer():
+    c = Caller(rohan())
+    c.hear("Swiggy charged me twice")
+    c.tool(c.call.raise_dispute("Swiggy", "duplicate"))
+    assert c.hear("bye") == LINES["confirm_again"] and c.call.end_reason is None
+    c = Caller(FakeBank(verify=[miss(2), OK]), verified=False)
+    c.hear("the first of January, nineteen ninety one")
+    c.hear("2nd January 1991")  # dob_confirm: a read-back awaits its yes or no
+    assert c.call.pending is not None
+    c.call._heard = []
+    assert c.hear("bye") == LINES["confirm_again"] and c.call.end_reason is None
+
+
+def test_e3_an_offer_pending_holds_back_soft_closers_but_not_a_hard_word():
+    c = Caller(rohan())
+    c.hear("this is useless")
+    assert c.call.screen("this is useless") == LINES["offer_human"]
+    assert c.hear("no thanks, that's all") is None and c.call.end_reason is None
+    c = Caller(rohan())
+    c.hear("this is useless")
+    c.call.screen("this is useless")
+    assert c.hear("no thanks, bye") == LINES["goodbye"] and c.call.end_reason == "caller_closed"
+
+
+def test_e3_the_offer_is_open_only_for_the_next_turn():
+    c = Caller(rohan())
+    c.hear("this is useless")
+    c.call.screen("this is useless")
+    c.hear("what's my balance")
+    assert c.hear("no thanks, that's all") == LINES["goodbye"]
+
+
+def test_e4_an_unverified_caller_can_say_bye():
+    bank = FakeBank()
+    c = Caller(bank, verified=False)
+    assert c.hear("bye") == LINES["goodbye"]
+    assert c.call.end_reason == "caller_closed" and bank.count("verify") == 0
+
+
+def test_e5_idle_then_end():
+    c = Caller(rohan())
+    assert c.call.on_away() == LINES["idle_check"] and c.call.idle_asked
+    assert c.call.end_reason is None
+    assert c.call.on_away() == LINES["end_now"] and c.call.end_reason == "idle"
+    assert c.results[-1] == {"kind": "call_end", "reason": "idle"}
+
+
+def test_e5_on_away_lines_are_not_a_caller_turn():
+    c = Caller(rohan())
+    c.call.on_away()
+    assert c.call._spoken == []
+
+
+@pytest.mark.parametrize("said", ["no", "No, thank you.", "nothing", "nahi bas"])
+def test_e5_a_no_after_idle_check_ends(said):
+    c = Caller(rohan())
+    c.call.on_away()
+    assert c.hear(said) == LINES["goodbye"] and c.call.end_reason == "caller_closed"
+
+
+@pytest.mark.parametrize("said", ["yes", "haan ji", "yes please"])
+def test_e5_a_yes_after_idle_check_asks_what_for(said):
+    c = Caller(rohan())
+    c.call.on_away()
+    assert c.hear(said) == LINES["idle_yes"] and c.call.end_reason is None and not c.call.idle_asked
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "yes, what's my balance",
+        "no, what's my balance",
+        "yes, block my card",
+    ],
+)
+def test_e5_a_request_after_idle_check_goes_on_to_the_llm(said):
+    c = Caller(rohan())
+    c.call.on_away()
+    assert c.hear(said) is None and c.call.end_reason is None and not c.call.idle_asked
+
+
+def test_e5_her_own_question_coming_back_through_the_microphone_still_ends():
+    c = Caller(rohan())
+    c.call.on_away()
+    assert c.hear("Is there anything else I can help you with? No.") == LINES["goodbye"]
+    assert c.call.end_reason == "caller_closed"
+
+
+def test_e5_a_bare_no_without_the_idle_question_does_not_end():
+    c = Caller(rohan())
+    assert c.hear("no") is None and c.call.end_reason is None
+
+
+def test_e6_a_pending_block_is_asked_again_and_the_second_away_ends():
+    bank = rohan()
+    c = Caller(bank)
+    c.hear("I lost my card")
+    ask = c.tool(c.call.block_card("debit"))
+    assert c.call.on_away() == ask == c.call.ask_line
+    assert not c.call.idle_asked and c.call.end_reason is None
+    assert c.call.on_away() == LINES["end_now"] and c.call.end_reason == "idle"
+    assert bank.count("block") == 0
+
+
+def test_e6_unverified_gets_the_date_of_birth_question():
+    c = Caller(FakeBank(), verified=False)
+    assert c.call.on_away() == LINES["idle_dob"] and not c.call.idle_asked
+    assert c.call.on_away() == LINES["end_now"]
+
+
+def test_e6_an_offer_just_made_is_offered_again():
+    c = Caller(rohan())
+    c.hear("this is useless")
+    c.call.screen("this is useless")
+    assert c.call.on_away() == LINES["offer_again"] and c.call.end_reason is None
+
+
+def test_e6_a_caller_turn_between_two_aways_resets_the_count():
+    c = Caller(rohan())
+    assert c.call.on_away() == LINES["idle_check"]
+    assert c.hear("what's my balance") is None and c.call.idle_strikes == 0
+    assert c.call.on_away() == LINES["idle_check"] and c.call.end_reason is None
+
+
+def test_e6_a_handed_off_caller_gets_idle_check_then_end_now():
+    c = Caller(rohan())
+    c.tool(c.call.request_human())
+    assert c.call.on_away() == LINES["idle_check"]
+    assert c.call.on_away() == LINES["end_now"] and c.call.end_reason == "idle"
+
+
+def test_e7_abuse_after_both_offers_hands_off_then_ends():
+    c = Caller(rohan())
+    before = handoffs("frustration")
+    assert turn(c, "this is useless") == LINES["offer_human"]  # offer 1
+    assert turn(c, "what's my balance") is None and turn(c, "what's my balance") is None
+    assert turn(c, "this is stupid") == LINES["offer_human"]  # offer 2
+    assert c.call.offers == MAX_OFFERS and c.call.end_reason is None
+    assert turn(c, "what's my balance") is None and turn(c, "what's my balance") is None
+    assert handoffs("frustration") == before
+    line = turn(c, "nonsense")
+    assert line == f"{HANDOFF} {LINES['end_now']}"
+    assert c.call.end_reason == "abuse" and c.call.state is State.HANDED_OFF
+    assert handoffs("frustration") == before + 1 and c.bank.count("handoff") == 1
+    assert c.results[-1] == {"kind": "call_end", "reason": "abuse"}
+
+
+def test_e7_before_both_offers_are_spent_frustration_never_ends():
+    c = Caller(rohan())
+    assert turn(c, "this is useless") == LINES["offer_human"]
+    assert c.call.end_reason is None and c.bank.count("handoff") == 0
+    assert run(c.call.abuse("this is useless")) is None  # one offer made, one left
+
+
+def test_e7_after_a_handoff_abuse_ends_with_no_second_ticket():
+    c = Caller(rohan())
+    c.tool(c.call.request_human())
+    assert c.call.end_reason is None
+    assert turn(c, "this is useless") == f"{HANDOFF} {LINES['end_now']}"
+    assert c.call.end_reason == "abuse" and c.bank.count("handoff") == 1
+
+
+def test_e7_abuse_on_a_bank_error_says_bank_down_and_ends():
+    bank = rohan()
+
+    async def boom(customer_id, summary):
+        raise BankError("handoff", 500)
+
+    c = Caller(bank)
+    c.call.offers = MAX_OFFERS
+    bank.handoff = boom
+    line = turn(c, "this is useless")
+    assert line == f"{LINES['bank_down']} {LINES['end_now']}" and c.call.end_reason == "abuse"
+
+
+def test_e8_a_raised_request_does_not_end_the_call():
+    bank = rohan()
+    c = Caller(bank)
+    c.hear("I lost my card")
+    c.tool(c.call.block_card("debit"))
+    assert "blocked" in c.hear("yes")
+    assert c.call.end_reason is None
+    c.hear("Swiggy charged me twice")
+    c.tool(c.call.raise_dispute("Swiggy", "duplicate"))
+    assert c.hear("yes please") == LINES["dispute_raised"].format(ref="one zero zero one")
+    assert c.call.end_reason is None
+    c.hear("let me talk to a person")
+    c.tool(c.call.request_human())
+    assert c.call.state is State.HANDED_OFF and c.call.end_reason is None
+
+
+# --- end-call: main.py -------------------------------------------------------------------------------------------
+
+
+def run_finish_call(call, session_ref, caplog):
+    attrs, ended = {}, []
+    span = SimpleNamespace(set_attributes=attrs.update, end=lambda: ended.append(1))
+    cleared = []
+
+    async def clear():
+        cleared.append(1)
+
+    caplog.set_level("INFO", logger="voice_banking_agent.agent")
+    counts = {"turns": 0, "llm_turns": 0}
+    finish = agent_main.finish_call(call, 0.0, counts, span, session_ref, clear)
+    run(finish())
+    logged = [r.fields for r in caplog.records if r.getMessage() == "call ended"]
+    assert ended == [1] and cleared == [1] and len(logged) == 1
+    return attrs, logged[0]
+
+
+@pytest.mark.parametrize(
+    ("end_reason", "close_reason", "want"),
+    [
+        ("caller_closed", "participant_disconnected", "caller_closed"),  # Vaani's own reason wins
+        ("idle", None, "idle"),
+        (None, "participant_disconnected", "caller_hung_up"),
+        (None, None, "other"),
+        (None, "job_shutdown", "other"),
+    ],
+)
+def test_f1_finish_call_records_why_the_call_ended(caplog, end_reason, close_reason, want):
+    call = Call(rohan(), "call-banking")
+    call.end_reason = end_reason
+    ref = {"ended": 5.0} | ({"close_reason": close_reason} if close_reason else {})
+    before = sample("voice_call_ends_total", reason=want)
+    attrs, fields = run_finish_call(call, ref, caplog)
+    assert sample("voice_call_ends_total", reason=want) == before + 1
+    assert attrs["end_reason"] == want and fields["end_reason"] == want
+
+
+class Handle:
+    def __init__(self, order):
+        self.order = order
+
+    async def wait_for_playout(self):
+        self.order.append("playout")
+
+
+def test_g1_hang_up_plays_the_line_in_full_then_shuts_down():
+    order, said = [], []
+
+    def say(line, **kw):
+        said.append((line, kw))
+        order.append("say")
+        return Handle(order)
+
+    call = Call(rohan(), "call-banking")
+    call.end_reason = "caller_closed"
+    session = SimpleNamespace(say=say, userdata=call)
+    vaani = SimpleNamespace(templates=set())
+    ctx = SimpleNamespace(shutdown=lambda reason: order.append(("shutdown", reason)))
+    run(agent_main.hang_up(ctx, session, vaani, LINES["goodbye"]))
+    assert said == [(LINES["goodbye"], {"allow_interruptions": False})]
+    assert order == ["say", "playout", ("shutdown", "caller_closed")]
+    assert LINES["goodbye"] in vaani.templates
+
+
+def test_g2_a_closing_turn_hangs_up_with_the_goodbye_and_no_reply(monkeypatch):
+    requests = record_llm(monkeypatch)
+    c = Caller(rohan())
+    vaani, session = vaani_for(monkeypatch, c.call)
+    hung = []
+    vaani.hang_up = hung.append
+    msg = SimpleNamespace(text_content="that's all, thank you", content=["x"])
+    with pytest.raises(StopResponse):
+        run(vaani.on_user_turn_completed(None, msg))
+    assert hung == [LINES["goodbye"]] and session.said == [] and requests == []
+    assert c.call.end_reason == "caller_closed"
+
+
+def test_g2_abuse_hangs_up_with_the_handoff_and_end_line(monkeypatch):
+    c = Caller(rohan())
+    c.call.offers = MAX_OFFERS
+    vaani, session = vaani_for(monkeypatch, c.call)
+    hung = []
+    vaani.hang_up = hung.append
+    msg = SimpleNamespace(text_content="this is useless", content=["x"])
+    with pytest.raises(StopResponse):
+        run(vaani.on_user_turn_completed(None, msg))
+    assert hung == [f"{HANDOFF} {LINES['end_now']}"] and session.said == []
+
+
+def test_g3_nothing_is_said_or_asked_once_ending(monkeypatch):
+    requests = record_llm(monkeypatch)
+    c = Caller(rohan())
+    c.call.end_reason = "caller_closed"
+    vaani, session = vaani_for(monkeypatch, c.call)
+    msg = SimpleNamespace(text_content="what's my balance", content=["x"])
+    with pytest.raises(StopResponse):
+        run(vaani.on_user_turn_completed(None, msg))
+    assert session.said == []  # no reply
+    stream = vaani.llm_node(chat(("user", "what's my balance")), [], None)
+    assert run(drain(stream)) == [] and requests == []
+
+
+def test_g3_an_ordinary_turn_still_reaches_the_llm_when_not_ending(monkeypatch):
+    requests = record_llm(monkeypatch)
+    c = Caller(rohan())
+    vaani, _ = vaani_for(monkeypatch, c.call)
+    assert run(drain(vaani.llm_node(chat(("user", "what's my balance")), [], None))) == ["Okay."]
+    assert len(requests) == 1
+
+
+def away_rig(call, agent_state="listening", new_state="away"):
+    said, hung, timers, callbacks = [], [], [], []
+
+    class H:
+        def add_done_callback(self, fn):
+            callbacks.append(fn)
+
+    def say(line):
+        said.append(line)
+        return H()
+
+    session = SimpleNamespace(userdata=call, agent_state=agent_state, reset_away_timer=lambda: timers.append(1))
+    vaani = SimpleNamespace(_say=say, hang_up=hung.append)
+    return session, vaani, SimpleNamespace(new_state=new_state, old_state="listening"), said, hung, timers, callbacks
+
+
+def test_g4_the_away_handler_ignores_away_while_vaani_speaks_or_thinks():
+    for state in ("speaking", "thinking"):
+        call = Call(rohan(), "call-banking")
+        session, vaani, ev, said, hung, _, _ = away_rig(call, agent_state=state)
+        agent_main.on_away(session, vaani, ev)
+        assert said == hung == [] and call.idle_strikes == 0
+
+
+def test_g4_the_away_handler_ignores_other_states_an_ending_call_and_an_unknown_caller():
+    call = Call(rohan(), "call-banking")
+    session, vaani, ev, said, hung, _, _ = away_rig(call, new_state="listening")
+    agent_main.on_away(session, vaani, ev)
+    call.end_reason = "caller_closed"
+    agent_main.on_away(*away_rig(call)[:3])
+    unknown = Call(rohan(), "call-banking")
+    unknown.state = State.UNKNOWN
+    session, vaani, ev, said, hung, _, _ = away_rig(unknown)
+    agent_main.on_away(session, vaani, ev)
+    assert said == hung == [] and call.idle_strikes == 0
+
+
+def test_g4_the_first_away_speaks_and_rearms_the_timer_after_the_line():
+    call = Call(rohan(), "call-banking")
+    session, vaani, ev, said, hung, timers, callbacks = away_rig(call)
+    agent_main.on_away(session, vaani, ev)
+    assert said == [LINES["idle_check"]] and hung == [] and timers == []
+    assert len(callbacks) == 1
+    callbacks[0](None)  # the line has played
+    assert timers == [1]
+
+
+def test_g4_the_second_away_hangs_up_with_end_now():
+    call = Call(rohan(), "call-banking")
+    session, vaani, ev, said, hung, timers, callbacks = away_rig(call)
+    agent_main.on_away(session, vaani, ev)
+    agent_main.on_away(session, vaani, ev)
+    assert said == [LINES["idle_check"]] and hung == [LINES["end_now"]]
+    assert call.end_reason == "idle" and timers == []
+
+
+def test_g4_a_say_that_returns_no_handle_does_not_break_the_handler():
+    call = Call(rohan(), "call-banking")
+    session, vaani, ev, *_ = away_rig(call)
+    vaani._say = lambda line: None
+    agent_main.on_away(session, vaani, ev)  # no add_done_callback to wire
+
+
+def test_g5_away_to_listening_marks_no_end_to_end_time(monkeypatch):
+    handlers = {}
+    session = SimpleNamespace(on=lambda event: lambda fn: handlers.setdefault(event, fn) and fn)
+    recorded = []
+    monkeypatch.setattr(agent_main, "record_turn", lambda source, values, counts: recorded.append(values))
+    agent_main._watch_turns(session, SimpleNamespace(templates={"line"}), {"turns": 0, "llm_turns": 0})
+
+    def state(old, new, at):
+        handlers["user_state_changed"](
+            SimpleNamespace(old_state=old, new_state=new, speech_timestamp=None, created_at=at)
+        )
+
+    def agent_speaks(at):
+        handlers["agent_state_changed"](SimpleNamespace(new_state="speaking", created_at=at))
+
+    def reply():
+        item = SimpleNamespace(type="message", role="assistant", metrics={}, text_content="line")
+        handlers["conversation_item_added"](SimpleNamespace(item=item))
+        return recorded[-1]["e2e"]
+
+    state("away", "listening", 10.0)  # reset_away_timer after Vaani's idle line
+    agent_speaks(12.0)
+    assert reply() is None
+    state("speaking", "listening", 20.0)  # a real caller turn ends
+    agent_speaks(21.5)
+    assert reply() == pytest.approx(1.5)
+
+
+def test_h1_the_cap_sets_demo_cap_and_a_set_end_reason_stops_it(monkeypatch):
+    monkeypatch.setenv("DEMO_CALL_MAX_S", "40")
+    spoken, ended = [], []
+    call = Call(rohan(), "call-banking")
+
+    async def sleep_then(s):
+        if later:
+            call.end_reason = later[0]
+
+    later: list = []
+    monkeypatch.setattr(agent_main.asyncio, "sleep", sleep_then)
+    session = SimpleNamespace(say=lambda line, **kw: spoken.append(line), userdata=call)
+    ctx = SimpleNamespace(shutdown=ended.append)
+    vaani = SimpleNamespace(templates=set())
+    call.end_reason = "caller_closed"  # already ending at the warning
+    asyncio.run(agent_main._call_cap(ctx, session, vaani, print))
+    assert spoken == [] and ended == [] and call.end_reason == "caller_closed"
+    call.end_reason = None
+    later.append("idle")  # ending by the time the cap would fire (set while it slept)
+    asyncio.run(agent_main._call_cap(ctx, session, vaani, print))
+    assert spoken == [] and ended == [] and call.end_reason == "idle"
+
+
+def test_i1_no_thanks_after_a_soft_offer_does_not_end():
+    for make in (lambda c: c.call.search_policy("zzzz qqqq")[0], lambda c: c.call.decline("unsupported")):
+        c = Caller(rohan())
+        c.hear("tell me something")
+        line = make(c)
+        assert line in (LINES["faq_none"], LINES["decline_unsupported"])
+        c.tool(line)
+        assert c.hear("No thanks") is None and c.call.end_reason is None
+
+
+def test_i1_a_hard_word_after_a_soft_offer_ends_and_a_late_no_thanks_ends():
+    c = Caller(rohan())
+    c.hear("tell me something")
+    c.tool(c.call.search_policy("zzzz qqqq")[0])
+    assert c.hear("no thanks, bye") == LINES["goodbye"]
+    c = Caller(rohan())
+    c.hear("tell me something")
+    c.tool(c.call.search_policy("zzzz qqqq")[0])
+    c.hear("what's my balance")  # the offer is no longer pending
+    assert c.hear("No thanks") == LINES["goodbye"]
