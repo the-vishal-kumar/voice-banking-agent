@@ -1,4 +1,4 @@
-# What a Vaani call costs, from 100 to 1,000,000 calls a month
+# What a Vaani call costs, from 100 to 1,000,000 calls a month, and against a human call centre
 
 Prices checked on **1 Dec 2026** against each provider's own page where one exists (sources at the end). Dollars throughout, with rupees at **₹94 per $** (the rupee traded at 93.3–94.5 in November 2026). Every figure is list price before GST.
 
@@ -215,6 +215,57 @@ At low volume the people cost is the whole cost. At 1M calls the vendors are, an
 > - **1M calls a month ≈ $58K at list price.** Busy hour about 200 erlangs, 221 channels for 1% blocking, 8 agent nodes of 8 vCPU. Both Deepgram's and Groq's standard limits are exceeded there, so contracts replace list prices.
 > - **Templates speak the facts.** On the balance path the greeting and, since 2 Dec, the date of birth skip the LLM. Templates cut LLM calls from 5 to 3 (counted with the date still on the LLM) and keep numbers out of the model.
 > - **A bank adds about 1.5× at scale**, and much more at low volume, where on-call people dominate.
+> - **Against people:** a human-handled call is about ₹45 in-house. With a bank's fixed costs and 70% of calls finished by Vaani, it breaks even around 83,000 calls a month and saves about 53% at 1M (section 8).
+
+## 8. Against a human call centre (3 Dec 2026)
+
+The human side below is **assumed** from published ranges, mostly vendor and consultancy pages (sources at the end), not from a bank's books. Treat it as a planning range. The Vaani side comes from the sections above.
+
+**One human-handled banking call in India costs about ₹35–55, call it ₹45 ($0.48), in-house.** Here's the arithmetic. A trained agent costs ₹27,500–40,000 a month in salary and statutory costs, and about ₹60,000–75,000 once seat, telephony, supervision (1 lead per 12–15 agents), training and QA are added. An agent works about 176 hours a month at about 80% occupancy, so about 8,400 talking minutes. At a 6-minute average handle time (talk plus after-call notes; banking averages run 5.5–7 minutes) that's about 1,400 calls a month, or ₹43–54 a call. An outsourced seat billed at $8–14 an hour costs roughly two to three times that per call, because the vendor's margin and idle time are in the rate.
+
+### Per call, per call-minute and per caller
+
+| | Human agent (in-house, India) | Vaani |
+|---|---|---|
+| Cost of one call | ₹35–55 (₹90–150 outsourced) | ₹5.2–7 at scale, phone line included (section 3) |
+| Length of a call | 5.5–7 min average handle time, including after-call work | 1.5–3 min, with no after-call work: the handoff note and the call summary are written by code |
+| Wait before answer | seconds to minutes; it grows on peak days such as salary day | none until the channel limit; extra nodes take minutes to add |
+| Reply within a turn | instant | 0.9 s median for a template turn, 2.75 s for a turn the model writes (production, 3 Dec) |
+| Hours | 24×7 needs about 5 FTE per seat, with a night-shift premium | the same cost at 3 a.m. |
+| Identity check | a person reads the date of birth and can be talked round | checked in code; three wrong attempts lock phone banking and the model never sees the date |
+| Facts spoken | from screen, as read by the agent | only from tools, through fixed templates (decision 0006) |
+| Quality checks | 2–5% of calls sampled by QA staff | every call has metrics, a trace and an outcome; evals run before every change |
+| What it handles | anything, including judgement, empathy and complaints | five intents plus policy questions; everything else goes to a colleague with a note |
+| Languages | whatever the team speaks | English replies; Hindi and Hinglish are understood but not yet as reliably (a Hindi voice test flaked once on 3 Dec) |
+
+### Effort and time to change something
+
+| Change | Human team | Vaani |
+|---|---|---|
+| Add capacity | hire and train: weeks, with 30–45% yearly attrition to keep replacing (assumed, typical for Indian contact centres) | add an agent node: minutes; nothing to retrain |
+| New policy or fee | brief and retrain every agent; drift is common | edit a markdown file under `seed/policies/` and reseed |
+| New kind of request | a training module | engineering: a tool, a template, tests and evals, which took a day or two per intent in this build |
+| Peak days | overstaff or accept long queues | autoscale the agent nodes |
+
+### What changes as volume grows
+
+The human cost per call stays roughly flat because headcount grows with calls. Workforce tools and economies of scale trim it a little. Vaani's cost per call falls steeply, from about ₹45 at 100 calls a month, where the server is 70% of the bill, to about ₹5.4 at 1M, where the speech vendors set the price (section 4).
+
+The fair comparison carries a bank's fixed costs on Vaani's side too: 24×7 on-call engineers and compliance, about $23K (₹21.6 lakh) a month (section 6). Vaani also won't answer every call. Calls it hands off still need a person, so the table assumes **70% of calls finish with Vaani** (an assumption; the handoff and outcome metrics would measure it).
+
+| Calls/month | Human-only | FTE needed (human-only) | Vaani with a bank's fixed costs, 70% finished | Agents still needed | Saving |
+|---|---|---|---|---|---|
+| 10,000 | ₹4.5 lakh | about 10 (the 24×7 floor) | ₹22.5 lakh + ₹1.35 lakh = **₹24 lakh** | about 5 (the 24×7 floor) | **5× more expensive** |
+| 100,000 | ₹45 lakh | about 70–90 | ₹28 lakh + ₹13.5 lakh = **₹41.5 lakh** | about 25 | about 8%, roughly break-even |
+| 1,000,000 | ₹4.5 crore | about 715–900 | ₹78 lakh + ₹1.35 crore = **₹2.1 crore** | about 215–270 | **about 53%** |
+
+FTE figures are 6 minutes × calls ÷ 8,400 talking minutes, plus about 25% for peaks and shrinkage, with a 24×7 floor.
+
+**Break-even.** If Vaani replaced every call, it would pay for its fixed costs at ₹21.6 lakh ÷ (₹45 − ₹5.5) ≈ **55,000 calls a month**. At 70% finished it needs about **83,000**, because each call saves 0.7 × ₹45 − ₹5.5 ≈ ₹26. In a real bank the on-call team and compliance are usually shared with other systems. Vaani then carries only part of that ₹21.6 lakh, and break-even falls to a few thousand calls a month.
+
+**Where humans stay better:** complaints, bereavement and fraud victims, anything that needs judgement or discretion, callers who won't talk to a machine, and languages Vaani doesn't speak yet. The design keeps those callers one sentence from a colleague, with a note so they don't repeat themselves. Handed-off calls should also be shorter for the colleague (identity already checked, reason already written), but that isn't counted above.
+
+**How the limits change with scale.** Human teams hit hiring, training and attrition limits, and peaks show up as queue time. Vaani hits vendor limits before money (section 4): Deepgram's concurrency and Groq's tokens per minute at the 1M tier mean contracts or self-hosted speech, which also lowers the price. Text to speech is the line to self-host first.
 
 ## Sources (checked 1 Dec 2026)
 
@@ -229,3 +280,4 @@ At low volume the people cost is the whole cost. At 1M calls the vendors are, an
 - LiveKit agent server sizing (10–25 jobs per 4 cores / 8 GB, as quoted in search results from this page; the page itself was not opened): <https://docs.livekit.io/deploy/custom/deployments/>
 - Sarvam Bulbul figures (third-party, unconfirmed; Sarvam's own rate card was not read): <https://invideo.io/blog/sarvam-bulbul-indian-tts/>, <https://www.activepieces.com/blog/sarvam-ai-api-pricing-per-token-rates-2026-guide>
 - Rupee rate: <https://hdfcsky.com/news/rupee-rises-27-paise-to-close-at-93-92-against-us-dollar>
+- Human call-centre ranges (checked 3 Dec 2026; vendor and consultancy pages, not primary data): seat rates <https://www.rethinkcx.com/resources/bpo-cost-index/india>, <https://www.wisemonk.io/blogs/call-center-india>, <https://www.hivedesk.com/blog/outsourcing/bpo-pricing-guide-2026>; banking handle time <https://www.elisiontec.com/how-leading-indian-banks-are-outperforming-2026-contact-center-benchmarks/>; cost per call and agent pay <https://www.yuverse.ai/resources/posts/cost-voice-bot-vs-human-call-centre-india>, <https://vozzo.ai/ai-vs-human-agents-cost-comparison-banking-call-centers>, <https://frejun.com/call-center-india/>
