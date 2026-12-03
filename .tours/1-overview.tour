@@ -5,7 +5,7 @@
   "steps": [
     {
       "file": "README.md",
-      "line": 11,
+      "line": 13,
       "title": "What's here: the repo map",
       "description": "The README's map of the repo. `src/voice_banking_agent/` holds five parts: `seed` (builds the fake bank), `corebank` (the mock core-banking API), `agent` (Vaani herself), `web` (call page and token service) and `telemetry.py` (logs, traces, masking). `ops/` is collector, dashboard and alert config; `docs/` holds the HLD, the LLD, the decision records and the runbooks. Callers meet *Vaani*; every container, image and dashboard uses the repo name instead."
     },
