@@ -1,6 +1,6 @@
 # Vaani: high-level design
 
-What the system is, where it runs, and how one call moves through it. This describes the code as it is on 3 Dec 2026, not the plan. The module-level detail is in [LLD.md](LLD.md). Why each big choice was made is in [decisions/](decisions/).
+What the system is, where it runs, and how one call moves through it. This describes the code as it is, not the plan. The module-level detail is in [LLD.md](LLD.md). Why each big choice was made is in [decisions/](decisions/).
 
 ## 1. Purpose and scope
 
