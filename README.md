@@ -185,3 +185,7 @@ Alerts email `ALERT_EMAIL` when `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` and `S
 
 - **Day 1:** seeded bank, core-banking API, observability stack, dashboard, tests, CI. Then the first voice call: browser to Vaani, date-of-birth check, balance in lakh and crore, handoff, per-turn latency metrics, and an end-to-end voice test.
 - **Day 2:** the banking use cases (recent transactions, card block, disputes, due dates, policy questions, handoff with a summary), guardrails, public-demo protection, a rebuilt call page and a text-mode eval. See [the journey](docs/JOURNEY.md).
+
+## About
+
+Created and maintained by [Vishal Kumar](https://thevishalkumar.com). I write about engineering at [funGyaan](https://fungyaan.com).
