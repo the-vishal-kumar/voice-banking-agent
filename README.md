@@ -8,7 +8,7 @@ Vaani is a pet project, built to see how far a voice pipeline goes when the bank
 
 **Names.** Callers meet *Vaani*. Everything on the development side uses the repo name: `voice-banking-agent` (compose project, images, containers, dashboards), or `voice_banking_agent` where a dash isn't allowed (the Python package, Postgres).
 
-**Status (3 Dec 2026):** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 11 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. The banking use cases are live too (deployed 2 Dec, about 21:00 IST; the yes/no and due-date polish on 3 Dec, about 05:30 IST): recent transactions, card block, disputes, due dates, policy questions and handoff, with guardrails, public-demo protection and a rebuilt call page. The text-mode eval passes 15 of 15 scenarios in each of two runs with no guardrail breach ([results](evals/results.md)), and the voice test passes for Aarav's balance, Meera's EMI due date (Hindi profile) and Rohan's dispute. Progress is in [the build log](#build-log).
+**Status:** live at https://phone-banking-agent.gyaan.fun with the seeded bank, the core-banking API and the first voice use case (call from a browser, verify by date of birth, hear the balance), plus full observability in production: 7 dashboards, 11 alerts with runbooks, a public status page and LLM traces. Two callers can start at the same instant. The banking use cases are live too (deployed 2 Dec, about 21:00 IST; the yes/no and due-date polish on 3 Dec, about 05:30 IST): recent transactions, card block, disputes, due dates, policy questions and handoff, with guardrails, public-demo protection and a rebuilt call page. The text-mode eval passes 15 of 15 scenarios in each of two runs with no guardrail breach ([results](evals/results.md)), and the voice test passes for Aarav's balance, Meera's EMI due date (Hindi profile) and Rohan's dispute. Progress is in [the build log](#build-log).
 
 ## What's here
 
@@ -181,10 +181,10 @@ Alerts email `ALERT_EMAIL` when `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` and `S
 
 **Drills:** each runbook ends with the command that fires its alert locally (`make fault-slow`, `make fault-traffic`, stopping a service).
 
-## Build log
+## How it was built
 
-- **Day 1:** seeded bank, core-banking API, observability stack, dashboard, tests, CI. Then the first voice call: browser to Vaani, date-of-birth check, balance in lakh and crore, handoff, per-turn latency metrics, and an end-to-end voice test.
-- **Day 2:** the banking use cases (recent transactions, card block, disputes, due dates, policy questions, handoff with a summary), guardrails, public-demo protection, a rebuilt call page and a text-mode eval. See [the journey](docs/JOURNEY.md).
+- **Foundation and first call:** seeded bank, core-banking API, observability stack, dashboard, tests, CI. Then the first voice call: browser to Vaani, date-of-birth check, balance in lakh and crore, handoff, per-turn latency metrics, and an end-to-end voice test.
+- **Banking:** the banking use cases (recent transactions, card block, disputes, due dates, policy questions, handoff with a summary), guardrails, public-demo protection, a rebuilt call page and a text-mode eval. See [the journey](docs/JOURNEY.md).
 
 ## About
 

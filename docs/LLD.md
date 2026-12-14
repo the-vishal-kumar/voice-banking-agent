@@ -1,6 +1,6 @@
 # Vaani: low-level design
 
-How the code works, module by module, as of 3 Dec 2026. The system view is in [HLD.md](HLD.md). References are `file:line` under `src/voice_banking_agent/` unless the path says otherwise. Where a comment or another document disagrees with the code, this page follows the code.
+How the code works, module by module. The system view is in [HLD.md](HLD.md). References are `file:line` under `src/voice_banking_agent/` unless the path says otherwise. Where a comment or another document disagrees with the code, this page follows the code.
 
 ## 1. Code map
 
